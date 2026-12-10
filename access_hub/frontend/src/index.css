@@ -1,0 +1,663 @@
+/* ==========================================================================
+   AccessHub design system — Sparquer-inspired lavender / navy / pink
+   --------------------------------------------------------------------------
+   1. Tokens          CSS variables (semantic colors flip under .dark)
+   2. Base            document, typography, focus, selection, scrollbars
+   3. Components      .ah-* primitives shared by every screen
+   4. Utilities       gradients, motion helpers, legacy class aliases
+   5. Ant Design      light-mode refinements (dark handled by darkAlgorithm)
+   6. Dark mode       translation layer for legacy Tailwind classes
+   Fonts are loaded from public/index.html; palette scales live in
+   tailwind.config.js.
+   ========================================================================== */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 1. Tokens ---------------------------------------------------------------- */
+:root {
+  /* Semantic colors as RGB channels so Tailwind can apply alpha */
+  --ah-canvas: 244 244 255;        /* #F4F4FF  app background   */
+  --ah-surface: 255 255 255;       /* #FFFFFF  cards            */
+  --ah-surface-muted: 238 240 255; /* #EEF0FF  secondary surface */
+  --ah-line: 221 227 255;          /* #DDE3FF  borders          */
+  --ah-line-strong: 195 200 240;   /* #C3C8F0  input borders    */
+  --ah-fg: 25 25 112;              /* #191970  headings / text  */
+  --ah-fg-muted: 69 69 141;        /* #45458D  body text        */
+  --ah-fg-subtle: 98 102 159;      /* #62669F  muted text (AA)  */
+
+  --ah-brand: 219 39 119;          /* #DB2777  pink brand       */
+  --ah-accent: 219 39 119;
+  --ah-iris: 147 51 234;           /* #9333EA  gradient partner */
+
+  --ah-gradient-aurora: linear-gradient(120deg, #DB2777 0%, #9333EA 100%);
+  --ah-gradient-brand: linear-gradient(120deg, #DB2777 0%, #9333EA 100%);
+
+  --ah-radius-sm: 0.5rem;
+  --ah-radius-md: 0.75rem;
+  --ah-radius-lg: 1rem;
+  --ah-radius-xl: 1.25rem;
+
+  --ah-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ah-duration: 180ms;
+
+  --ah-header-h: 4rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --ah-canvas: 12 12 42;
+  --ah-surface: 21 21 60;
+  --ah-surface-muted: 29 29 76;
+  --ah-line: 44 44 98;
+  --ah-line-strong: 62 62 124;
+  --ah-fg: 238 240 255;
+  --ah-fg-muted: 178 180 228;
+  --ah-fg-subtle: 136 138 196;
+}
+
+/* Compact UI density: every Tailwind spacing/typography utility is rem-based,
+   so shrinking the root font-size scales the whole app uniformly.
+   65.625% = 10.5px: the former 14px design as it looked at 75% browser zoom.
+   Ant Design sizes (App.js) and breakpoints (tailwind.config.js) follow the same 0.75x. */
+html {
+  font-size: 65.625%;
+}
+
+/* Widen the shared container classes so pages fill wide viewports.
+   Unlayered so it wins over the generated utility of the same name. */
+.max-w-7xl { max-width: 1200px; }
+.max-w-6xl { max-width: 1080px; }
+.max-w-5xl { max-width: 960px; }
+.max-w-4xl { max-width: 840px; }
+
+/* 2. Base ------------------------------------------------------------------ */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: theme('fontFamily.sans');
+    font-feature-settings: 'cv11', 'ss01';
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color: rgb(var(--ah-fg));
+    background-color: rgb(var(--ah-canvas));
+  }
+
+  h1, h2, h3, h4 {
+    font-family: theme('fontFamily.display');
+    letter-spacing: -0.015em;
+  }
+
+  code, kbd, samp {
+    font-family: theme('fontFamily.mono');
+  }
+
+  ::selection {
+    background: rgb(var(--ah-brand) / 0.18);
+  }
+
+  /* One consistent, accessible focus treatment for keyboard users */
+  :focus-visible {
+    outline: 2px solid rgb(var(--ah-brand));
+    outline-offset: 2px;
+  }
+
+  [type='checkbox'], [type='radio'] {
+    accent-color: rgb(var(--ah-brand));
+  }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--ah-fg-subtle) / 0.28);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--ah-brand) / 0.45); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* 3. Components ------------------------------------------------------------ */
+@layer components {
+  /* Surfaces */
+  .ah-card {
+    @apply bg-surface border border-line rounded-2xl shadow-sm;
+  }
+  .ah-card-hover {
+    @apply transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 hover:border-brand-200;
+  }
+  .ah-panel {
+    @apply bg-surface border border-line rounded-2xl shadow-md;
+  }
+
+  /* Panel anatomy: header row + navy section title with a pink icon */
+  .ah-card-header {
+    @apply flex items-center justify-between gap-3 px-5 py-4 border-b border-line;
+  }
+  .ah-section-title {
+    @apply flex items-center gap-2.5 text-[1.0714rem] font-semibold text-fg tracking-tight;
+  }
+  .ah-section-title > svg:first-child {
+    @apply w-[1.2857rem] h-[1.2857rem] shrink-0 text-brand-600;
+  }
+
+  /* KPI tile label */
+  .ah-kpi-label {
+    @apply text-xs font-medium text-fg-subtle;
+  }
+
+  /* Read-only field: small caps label + lavender value box */
+  .ah-field-label {
+    @apply flex items-center gap-1.5 text-[0.7857rem] font-semibold uppercase tracking-wider text-fg-subtle mb-1.5;
+  }
+  .ah-field {
+    @apply px-3.5 py-2.5 rounded-xl bg-surface-muted border border-line text-sm text-fg;
+  }
+
+  /* Segmented control (sub-tabs, period toggles) */
+  .ah-segmented {
+    @apply inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-ink-100 p-1 no-scrollbar;
+  }
+  .ah-segment {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 h-8 text-[0.9286rem] font-semibold transition-all duration-150;
+  }
+  .ah-segment-active {
+    @apply bg-surface text-fg shadow-sm;
+  }
+  .ah-segment-active > svg {
+    @apply text-brand-600;
+  }
+  .ah-segment-idle {
+    @apply text-fg-muted hover:text-fg;
+  }
+
+  /* Quiet informational note under charts and forms */
+  .ah-callout {
+    @apply rounded-xl bg-surface-muted border border-line px-4 py-3 text-xs text-fg-muted leading-relaxed;
+  }
+
+  /* Eyebrow label above section headings */
+  .ah-eyebrow {
+    @apply inline-flex items-center gap-2 text-[0.7857rem] font-semibold uppercase tracking-[0.14em] text-brand-600;
+  }
+
+  /* Buttons */
+  .ah-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap select-none
+           transition-all duration-200 ease-out
+           focus:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25
+           disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none disabled:translate-y-0
+           active:translate-y-px;
+  }
+  .ah-btn-sm { @apply text-sm h-9 px-3.5; }
+  .ah-btn-md { @apply text-sm h-10 px-4; }
+  .ah-btn-lg { @apply text-base h-12 px-6; }
+
+  .ah-btn-primary {
+    @apply bg-brand-600 text-white shadow-brand hover:bg-brand-700 hover:shadow-brand-lg;
+  }
+  .ah-btn-aurora {
+    @apply text-white shadow-aurora hover:-translate-y-0.5;
+    background-image: var(--ah-gradient-aurora);
+    background-size: 140% 100%;
+    background-position: 0% 0%;
+  }
+  .ah-btn-aurora:hover { background-position: 100% 0%; }
+  .ah-btn-secondary {
+    @apply bg-surface text-fg border border-line-strong shadow-xs hover:border-brand-300 hover:text-brand-700 hover:bg-brand-50/60;
+  }
+  .ah-btn-ghost {
+    @apply bg-transparent text-fg-muted hover:bg-ink-100 hover:text-fg;
+  }
+  .ah-btn-danger {
+    @apply bg-red-600 text-white shadow-sm hover:bg-red-700;
+  }
+  .ah-btn-outline-light {
+    @apply bg-white/5 text-white border border-white/25 backdrop-blur hover:bg-white/10 hover:border-white/50;
+  }
+
+  /* Form fields */
+  .ah-label {
+    @apply block text-[0.9286rem] font-semibold text-fg mb-1.5;
+  }
+  .ah-input {
+    @apply w-full h-11 px-3.5 rounded-xl bg-surface text-fg text-sm border border-line-strong shadow-xs
+           placeholder:text-fg-subtle
+           transition-[border-color,box-shadow] duration-150
+           hover:border-ink-400
+           focus:outline-none focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15
+           disabled:opacity-60 disabled:cursor-not-allowed;
+  }
+  .ah-input[aria-invalid='true'] {
+    @apply border-red-400 focus:border-red-500 focus:ring-red-500/15;
+  }
+  .ah-help { @apply mt-1.5 text-xs text-fg-subtle; }
+  .ah-error { @apply mt-1.5 text-xs font-medium text-red-600; }
+
+  /* Pills */
+  .ah-badge {
+    @apply inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full text-xs font-semibold ring-1 ring-inset;
+  }
+
+  /* Skeleton loader */
+  .ah-skeleton {
+    @apply rounded-lg animate-shimmer;
+    background-image: linear-gradient(90deg,
+      rgb(var(--ah-line) / 0.55) 0%,
+      rgb(var(--ah-line) / 1) 50%,
+      rgb(var(--ah-line) / 0.55) 100%);
+    background-size: 200% 100%;
+  }
+
+  /* Conic aurora ring used by loaders */
+  .ah-orbit {
+    border-radius: 9999px;
+    background: conic-gradient(from 90deg, rgb(219 39 119 / 0) 0deg, #DB2777 200deg, #9333EA 360deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+    animation: ah-spin 0.9s linear infinite;
+  }
+  .ah-orbit-light {
+    background: conic-gradient(from 90deg, rgb(255 255 255 / 0) 0deg, rgb(255 255 255 / 0.9) 360deg);
+  }
+
+  /* Glass header / nav surface */
+  .ah-glass {
+    background-color: rgb(var(--ah-surface) / 0.92);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    backdrop-filter: saturate(180%) blur(16px);
+  }
+
+  /* Deep navy band with a soft pink glow — page banners carrying white text */
+  .ah-band {
+    color: #fff;
+    background-color: #191970;
+    background-image:
+      radial-gradient(60% 140% at 100% 0%, rgb(var(--ah-brand) / 0.28) 0%, transparent 60%),
+      radial-gradient(50% 120% at 0% 100%, rgb(var(--ah-iris) / 0.22) 0%, transparent 62%);
+  }
+
+  /* Subtle aurora atmosphere for hero areas */
+  .ah-atmosphere {
+    background-image:
+      radial-gradient(60% 55% at 88% 0%, rgb(var(--ah-brand) / 0.07) 0%, transparent 70%),
+      radial-gradient(55% 60% at 0% 100%, rgb(var(--ah-iris) / 0.06) 0%, transparent 70%);
+  }
+}
+
+/* 4. Utilities ------------------------------------------------------------- */
+@layer utilities {
+  .bg-gradient-brand { background-image: var(--ah-gradient-brand); }
+  .bg-gradient-brand-light { background-image: linear-gradient(135deg, #F9A8D4 0%, #EC4899 100%); }
+
+  .text-gradient-brand,
+  .text-gradient,
+  .text-aurora {
+    background-image: var(--ah-gradient-aurora);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+  }
+
+  .card-brand {
+    @apply bg-surface border border-line shadow-sm hover:shadow-md;
+  }
+
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { scrollbar-width: none; }
+}
+
+/* Motion helpers referenced across pages */
+@keyframes ah-fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ah-slide-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ah-slide-in-right {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes ah-gradient-x {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+@keyframes ah-shine {
+  from { left: -100%; }
+  to { left: 150%; }
+}
+@keyframes ah-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(var(--ah-brand) / 0.25); }
+  50% { box-shadow: 0 0 0 8px rgb(var(--ah-brand) / 0); }
+}
+@keyframes ah-heartbeat {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+@keyframes ah-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+@keyframes ah-shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+@keyframes ah-spin {
+  to { transform: rotate(360deg); }
+}
+
+.animate-fade-in { animation: ah-fade-in 0.5s var(--ah-ease) both; }
+.animate-fade-in-delay { animation: ah-fade-in 0.5s var(--ah-ease) 0.15s both; }
+.animate-slide-up { animation: ah-slide-up 0.5s var(--ah-ease) both; }
+.animate-slide-in-right { animation: ah-slide-in-right 0.3s var(--ah-ease) both; }
+.animate-gradient,
+.animate-gradient-x { background-size: 200% 200%; animation: ah-gradient-x 10s ease infinite; }
+.animate-glow,
+.animate-pulse-glow { animation: ah-glow 2.4s ease-out infinite; }
+.animate-heartbeat { animation: ah-heartbeat 1.6s ease-in-out infinite; }
+.animate-bounce-soft { animation: ah-float 3s ease-in-out infinite; }
+.animate-spin-slow { animation: ah-spin 3s linear infinite; }
+.group:hover .group-hover\:animate-shine { animation: ah-shine 0.9s var(--ah-ease); }
+.animate-in { animation: ah-fade-in 0.25s var(--ah-ease) both; }
+
+/* Legacy class names kept so existing markup adopts the new language */
+.glassmorphism {
+  background-color: rgb(var(--ah-surface) / 0.88);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgb(var(--ah-line));
+}
+.profile-card { transition: box-shadow 0.25s var(--ah-ease), transform 0.25s var(--ah-ease); }
+.profile-card:hover { transform: translateY(-2px); box-shadow: theme('boxShadow.lg'); }
+.permission-card { transition: transform 0.2s var(--ah-ease), box-shadow 0.2s var(--ah-ease); }
+.permission-card:hover { transform: translateY(-1px); box-shadow: theme('boxShadow.md'); }
+.button-bounce { transition: transform 0.1s ease-in-out; }
+.button-bounce:active { transform: scale(0.97); }
+.scale-on-hover { transition: transform 0.2s var(--ah-ease); }
+.scale-on-hover:hover { transform: scale(1.04); }
+.icon-spin-hover { transition: transform 0.4s var(--ah-ease); }
+.icon-spin-hover:hover { transform: rotate(180deg); }
+.form-input { transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.loading-shimmer {
+  background-image: linear-gradient(90deg,
+    rgb(var(--ah-line) / 0.55) 0%, rgb(var(--ah-line) / 1) 50%, rgb(var(--ah-line) / 0.55) 100%);
+  background-size: 200% 100%;
+  animation: ah-shimmer 1.6s ease-in-out infinite;
+}
+
+/* 5. Ant Design (light refinements; tokens live in App.js) ----------------- */
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 0.8571rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.ant-table-wrapper .ant-table-thead > tr > th::before { display: none; }
+
+.attendance-logs-table .ant-table { background-color: transparent; }
+.attendance-logs-table .ant-table-container {
+  border-inline-start: none !important;
+  border-inline-end: none !important;
+}
+.attendance-logs-table .ant-table-thead > tr > th {
+  background: rgb(var(--ah-surface-muted)) !important;
+  color: rgb(var(--ah-fg-muted)) !important;
+  border-bottom: 1px solid rgb(var(--ah-line)) !important;
+  padding: 0.8571rem 1.1429rem !important;
+}
+.attendance-logs-table .ant-table-tbody > tr > td {
+  padding: 0.8571rem 1.1429rem !important;
+  border-bottom: 1px solid rgb(var(--ah-line)) !important;
+  background: transparent;
+}
+.attendance-logs-table .ant-table-tbody > tr:hover > td { background: rgb(var(--ah-brand) / 0.04) !important; }
+.attendance-logs-table .ant-table-tbody > tr:last-child > td { border-bottom: none !important; }
+.attendance-logs-table .ant-pagination {
+  margin: 0 !important;
+  padding: 0.8571rem 1.1429rem !important;
+  border-top: 1px solid rgb(var(--ah-line));
+  background: rgb(var(--ah-surface));
+}
+
+.camera-filter-ant-select .ant-select-selector {
+  height: 2.8571rem !important;
+  border-radius: var(--ah-radius-md) !important;
+  border-color: rgb(var(--ah-line-strong)) !important;
+  background-color: rgb(var(--ah-surface)) !important;
+  box-shadow: theme('boxShadow.xs') !important;
+  padding-left: 2.2857rem !important;
+  transition: all 0.2s ease-out !important;
+}
+.camera-filter-ant-select.ant-select:not(.ant-select-disabled):hover .ant-select-selector {
+  border-color: #F472B6 !important;
+}
+.camera-filter-ant-select.ant-select-focused .ant-select-selector {
+  border-color: #DB2777 !important;
+  box-shadow: 0 0 0 4px rgb(var(--ah-brand) / 0.15) !important;
+}
+.camera-filter-ant-select .ant-select-selection-item {
+  color: rgb(var(--ah-fg)) !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+  line-height: 2.7143rem !important;
+}
+.camera-filter-ant-dropdown {
+  border: 1px solid rgb(var(--ah-line)) !important;
+  border-radius: var(--ah-radius-md) !important;
+  padding: 0.4286rem !important;
+  box-shadow: theme('boxShadow.lg') !important;
+}
+.camera-filter-ant-dropdown .ant-select-item {
+  border-radius: var(--ah-radius-sm) !important;
+  margin: 2px 0 !important;
+  font-weight: 600;
+}
+.camera-filter-ant-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background-color: #DB2777 !important;
+  color: #ffffff !important;
+}
+
+/* Page scroll area: slim themed scrollbar that never shifts the layout */
+.ah-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--ah-line-strong)) transparent;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.ah-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.ah-scroll::-webkit-scrollbar-track { background: transparent; }
+.ah-scroll::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--ah-line-strong));
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+.ah-scroll::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--ah-fg-subtle)); }
+
+/* Sticky table headings (see useStickyTableHead): they pin just under the page's sub header */
+.ah-scroll { --ah-sticky-top: 3.4rem; }
+@media (min-width: 768px) { .ah-scroll { --ah-sticky-top: 4.6rem; } }
+.ah-sticky-head { overflow: visible; }
+.ah-sticky-head thead { position: static !important; }
+/* position needs !important: Ant Design's `.ant-table-wrapper .ant-table-thead > tr > th`
+   is more specific and sets position:relative. With relative, `top` pushes the heading
+   down by the offset and draws it over the rows (on a short table, at its bottom). */
+.ah-sticky-head thead th {
+  position: sticky !important;
+  top: var(--ah-sticky-top, 4.6rem);
+  z-index: 10;
+  background-color: rgb(var(--ah-surface-muted));
+  box-shadow: 0 1px 0 rgb(var(--ah-line));
+}
+.ah-sticky-head thead th:first-child { border-top-left-radius: 1rem; }
+.ah-sticky-head thead th:last-child { border-top-right-radius: 1rem; }
+
+/* SnapshotImage: a picture smaller than its box is centred instead of stretched */
+.ah-snapshot { display: flex !important; align-items: center; justify-content: center; }
+
+/* 6. Dark mode -------------------------------------------------------------
+   New components use semantic tokens and need nothing here. These rules
+   translate the raw light-mode utilities still used by older screens.     */
+
+/* Surfaces */
+.dark .bg-white { background-color: rgb(var(--ah-surface)) !important; }
+.dark .bg-white\/80,
+.dark .bg-white\/90,
+.dark .bg-white\/95 { background-color: rgb(var(--ah-surface) / 0.9) !important; }
+.dark .bg-white\/60,
+.dark .bg-white\/70 { background-color: rgb(var(--ah-surface) / 0.7) !important; }
+.dark .bg-ink-50,
+.dark .bg-ink-50\/50 { background-color: rgb(var(--ah-surface-muted)) !important; }
+.dark .bg-ink-100,
+.dark .bg-ink-100\/90 { background-color: #24245A !important; }
+.dark .bg-ink-200 { background-color: #2E2E6A !important; }
+
+/* Tinted fills → translucent tints */
+.dark .bg-brand-50, .dark .bg-brand-50\/40, .dark .bg-brand-50\/50,
+.dark .bg-brand-50\/60, .dark .bg-brand-50\/70 { background-color: rgb(219 39 119 / 0.12) !important; }
+.dark .bg-brand-100 { background-color: rgb(219 39 119 / 0.20) !important; }
+.dark .bg-iris-50 { background-color: rgb(147 51 234 / 0.12) !important; }
+.dark .bg-iris-100 { background-color: rgb(147 51 234 / 0.20) !important; }
+.dark .bg-green-50, .dark .bg-emerald-50 { background-color: rgb(34 197 94 / 0.10) !important; }
+.dark .bg-green-100, .dark .bg-emerald-100 { background-color: rgb(34 197 94 / 0.18) !important; }
+.dark .bg-red-50, .dark .bg-rose-50 { background-color: rgb(239 68 68 / 0.10) !important; }
+.dark .bg-red-100, .dark .bg-rose-100 { background-color: rgb(239 68 68 / 0.18) !important; }
+.dark .bg-orange-50, .dark .bg-amber-50, .dark .bg-yellow-50 { background-color: rgb(245 158 11 / 0.10) !important; }
+.dark .bg-orange-100, .dark .bg-amber-100, .dark .bg-yellow-100 { background-color: rgb(245 158 11 / 0.18) !important; }
+
+/* Light gradient washes → dark tints (overrides the stop variables only, so
+   saturated gradients such as buttons keep their color) */
+.dark .from-ink-50, .dark .from-ink-100, .dark .from-white { --tw-gradient-from: rgb(var(--ah-surface)) var(--tw-gradient-from-position) !important; }
+.dark .to-ink-50, .dark .to-ink-100, .dark .to-white { --tw-gradient-to: rgb(var(--ah-surface)) var(--tw-gradient-to-position) !important; }
+.dark .from-brand-50, .dark .from-brand-100 { --tw-gradient-from: rgb(219 39 119 / 0.12) var(--tw-gradient-from-position) !important; }
+.dark .to-brand-50, .dark .to-brand-100 { --tw-gradient-to: rgb(219 39 119 / 0.06) var(--tw-gradient-to-position) !important; }
+.dark .from-iris-50, .dark .from-iris-100 { --tw-gradient-from: rgb(147 51 234 / 0.12) var(--tw-gradient-from-position) !important; }
+.dark .to-iris-50, .dark .to-iris-100 { --tw-gradient-to: rgb(147 51 234 / 0.06) var(--tw-gradient-to-position) !important; }
+.dark .from-green-50, .dark .from-green-100, .dark .from-emerald-50 { --tw-gradient-from: rgb(34 197 94 / 0.12) var(--tw-gradient-from-position) !important; }
+.dark .to-green-50, .dark .to-green-100, .dark .to-emerald-50 { --tw-gradient-to: rgb(34 197 94 / 0.06) var(--tw-gradient-to-position) !important; }
+.dark .from-red-50, .dark .from-red-100, .dark .from-rose-50 { --tw-gradient-from: rgb(239 68 68 / 0.12) var(--tw-gradient-from-position) !important; }
+.dark .to-red-50, .dark .to-red-100, .dark .to-rose-50 { --tw-gradient-to: rgb(239 68 68 / 0.06) var(--tw-gradient-to-position) !important; }
+.dark .from-orange-50, .dark .from-orange-100, .dark .from-amber-50, .dark .from-yellow-50 { --tw-gradient-from: rgb(245 158 11 / 0.12) var(--tw-gradient-from-position) !important; }
+.dark .to-orange-50, .dark .to-orange-100, .dark .to-amber-50, .dark .to-yellow-50 { --tw-gradient-to: rgb(245 158 11 / 0.06) var(--tw-gradient-to-position) !important; }
+
+/* Text */
+.dark .text-ink-900, .dark .text-ink-800, .dark .text-black { color: rgb(var(--ah-fg)) !important; }
+.dark .text-ink-700 { color: #D6D8F5 !important; }
+.dark .text-ink-600 { color: rgb(var(--ah-fg-muted)) !important; }
+.dark .text-ink-500 { color: rgb(var(--ah-fg-subtle)) !important; }
+.dark .text-ink-400 { color: #6F71AE !important; }
+.dark .text-brand-900, .dark .text-brand-800, .dark .text-brand-700 { color: #F9A8D4 !important; }
+.dark .text-brand-600 { color: #F472B6 !important; }
+.dark .text-iris-700, .dark .text-iris-800 { color: #D8B4FE !important; }
+.dark .text-green-700, .dark .text-green-800, .dark .text-emerald-700 { color: #4ADE80 !important; }
+.dark .text-red-700, .dark .text-red-800 { color: #F87171 !important; }
+.dark .text-orange-700, .dark .text-amber-700, .dark .text-yellow-700, .dark .text-yellow-800 { color: #FBBF24 !important; }
+.dark label { color: rgb(var(--ah-fg-muted)); }
+
+/* Status tints used by alerts, banners, camera pills and status buttons:
+   keep their borders, hover fills and stronger text readable on dark surfaces. */
+.dark .border-red-200, .dark .border-red-300 { border-color: rgb(239 68 68 / 0.35) !important; }
+.dark .border-amber-200, .dark .border-amber-300, .dark .border-orange-200 { border-color: rgb(245 158 11 / 0.35) !important; }
+.dark .border-green-200, .dark .border-green-300, .dark .border-emerald-200 { border-color: rgb(34 197 94 / 0.35) !important; }
+.dark .hover\:bg-red-50:hover, .dark .hover\:bg-red-100:hover { background-color: rgb(239 68 68 / 0.18) !important; }
+.dark .hover\:bg-emerald-50:hover, .dark .hover\:bg-green-50:hover { background-color: rgb(34 197 94 / 0.18) !important; }
+.dark .text-amber-800, .dark .text-amber-900 { color: #FBBF24 !important; }
+.dark .text-red-600 { color: #F87171 !important; }
+.dark .text-green-600 { color: #4ADE80 !important; }
+.dark .bg-blue-100 { background-color: rgb(59 130 246 / 0.18) !important; }
+.dark .text-blue-700 { color: #60A5FA !important; }
+.dark .ring-brand-100 { --tw-ring-color: rgb(219 39 119 / 0.30) !important; }
+
+/* Borders & dividers */
+.dark .border-ink-100, .dark .border-ink-200, .dark .border-ink-200\/60,
+.dark .border-ink-200\/50, .dark .border-brand-100, .dark .border-brand-200 { border-color: rgb(var(--ah-line)) !important; }
+.dark .border-ink-300 { border-color: rgb(var(--ah-line-strong)) !important; }
+.dark .border-white\/40, .dark .border-white\/50, .dark .border-white\/20 { border-color: rgb(var(--ah-line)) !important; }
+.dark .divide-ink-100 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-ink-200 > :not([hidden]) ~ :not([hidden]) { border-color: rgb(var(--ah-line)) !important; }
+
+/* Hover states */
+.dark .hover\:bg-ink-50:hover,
+.dark .hover\:bg-brand-50:hover { background-color: rgb(var(--ah-surface-muted)) !important; }
+.dark .hover\:bg-ink-100:hover,
+.dark .hover\:bg-brand-100:hover { background-color: #24245A !important; }
+.dark .hover\:text-ink-900:hover,
+.dark .hover\:text-ink-700:hover { color: rgb(var(--ah-fg)) !important; }
+
+/* Native form controls (Ant Design inputs are themed by darkAlgorithm) */
+.dark input:not([type='checkbox']):not([type='radio']):not([type='range']):not([class*='ant-']):not(.ant-picker-input > input),
+.dark select:not([class*='ant-']),
+.dark textarea:not([class*='ant-']) {
+  background-color: rgb(var(--ah-surface-muted)) !important;
+  color: rgb(var(--ah-fg)) !important;
+  border-color: rgb(var(--ah-line-strong)) !important;
+}
+.dark input::placeholder,
+.dark textarea::placeholder { color: rgb(var(--ah-fg-subtle)) !important; }
+
+/* Shadows read as smudges on dark surfaces — keep them crisp */
+.dark .shadow-sm, .dark .shadow, .dark .shadow-md { box-shadow: 0 1px 2px rgb(0 0 0 / 0.4) !important; }
+.dark .shadow-lg, .dark .shadow-xl, .dark .shadow-2xl { box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.6) !important; }
+
+/* Charts */
+.dark .recharts-text { fill: rgb(var(--ah-fg-subtle)) !important; }
+.dark .recharts-cartesian-grid-horizontal line,
+.dark .recharts-cartesian-grid-vertical line { stroke: rgb(var(--ah-line)) !important; }
+.dark .recharts-default-tooltip {
+  background-color: rgb(var(--ah-surface)) !important;
+  border-color: rgb(var(--ah-line)) !important;
+}
+
+/* Inline icon that sizes with the surrounding text (replaces emoji glyphs) */
+.ah-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.125em;
+  flex-shrink: 0;
+}
+
+/* Mobile-friendly Ant Design Modals, Drawers, Tables & DatePickers */
+@media (max-width: 479px) {
+  .ant-modal {
+    max-width: calc(100vw - 1.1429rem) !important;
+    margin: 0.5714rem auto !important;
+  }
+  .ant-modal .ant-modal-content {
+    padding: 1.1429rem !important;
+  }
+  .ant-drawer .ant-drawer-content-wrapper {
+    max-width: 100vw !important;
+  }
+  .ant-drawer .ant-drawer-header,
+  .ant-drawer .ant-drawer-body {
+    padding: 1.1429rem !important;
+  }
+  .ant-table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .ant-picker-dropdown {
+    max-width: calc(100vw - 1.1429rem) !important;
+  }
+}

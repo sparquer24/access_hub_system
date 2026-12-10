@@ -1,0 +1,23 @@
+# CPU-only override for engines without NVIDIA GPU support (e.g. Kiri, or Docker
+# Desktop without GPU passthrough). start.bat applies it automatically on Kiri.
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+#
+# On CPU the detector is the bottleneck; throughput stops scaling past ~12 threads in
+# total (DETECTOR_REPLICAS x DETECTOR_TORCH_THREADS). Override any value in .env.
+services:
+  object_detector:
+    deploy: !override
+      replicas: ${DETECTOR_REPLICAS:-3}
+    environment:
+      USE_GPU: "false"
+      TORCH_THREADS: "${DETECTOR_TORCH_THREADS:-4}"
+      PERSON_DETECTOR_ENABLED: "${PERSON_DETECTOR_ENABLED:-true}"
+
+  face_recognizer:
+    deploy: !override
+      # One replica keeps face tracking per camera in a single process
+      replicas: ${RECOGNIZER_REPLICAS:-1}
+    environment:
+      # onnxruntime-gpu crashes trying CUDA on an engine without a GPU
+      USE_GPU: "false"
+      ORT_THREADS: "${RECOGNIZER_ORT_THREADS:-3}"

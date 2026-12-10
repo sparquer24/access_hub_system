@@ -1,0 +1,3 @@
+# Private application (accesshub.sparquer.ai): keep it out of search engines.
+User-agent: *
+Disallow: /

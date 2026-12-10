@@ -1,0 +1,130 @@
+/* App.css — application shell layout + legacy form class aliases.
+   Plain CSS on the design tokens from index.css (Tailwind is emitted once,
+   from index.css). */
+
+/* The document never scrolls: each page owns its scroll container below the
+   sticky header, so the header and page chrome stay fixed. */
+html,
+body {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#root,
+.App {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+main.flex-1 {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Legacy form classes used by older capture/registration screens */
+.form-group input,
+.form-group select {
+  width: 100%;
+  height: 2.75rem;
+  padding: 0 0.875rem;
+  border-radius: var(--ah-radius-md);
+  border: 1px solid rgb(var(--ah-line-strong));
+  background: rgb(var(--ah-surface));
+  color: rgb(var(--ah-fg));
+  font-size: 0.875rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.form-group input:focus,
+.form-group select:focus {
+  outline: none;
+  border-color: rgb(var(--ah-brand));
+  box-shadow: 0 0 0 4px rgb(var(--ah-brand) / 0.15);
+}
+
+.capture-btn,
+.submit-btn,
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 2.5rem;
+  padding: 0 1rem;
+  border-radius: var(--ah-radius-md);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.capture-btn,
+.submit-btn {
+  border: none;
+  color: #fff;
+  background: rgb(var(--ah-brand));
+  box-shadow: 0 6px 20px -6px rgb(var(--ah-brand) / 0.45);
+}
+
+.capture-btn:hover,
+.submit-btn:hover {
+  background: #BE185D;
+  transform: translateY(-1px);
+}
+
+.submit-btn { margin-top: 1.5rem; }
+
+.secondary-btn {
+  color: rgb(var(--ah-fg));
+  background: rgb(var(--ah-surface));
+  border: 1px solid rgb(var(--ah-line-strong));
+}
+
+.secondary-btn:hover { border-color: #F472B6; }
+
+.button-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  margin-top: 1.25rem;
+}
+
+.error-message {
+  color: #DC2626;
+  font-size: 0.875rem;
+  font-weight: 500;
+  margin-bottom: 1rem;
+}
+
+.video-container {
+  margin: 1.4286rem 0;
+  display: flex;
+  justify-content: center;
+}
+
+@keyframes bell-alert-shake {
+  0%, 100% { transform: rotate(0deg) translateX(0); }
+  20% { transform: rotate(-14deg) translateX(-1px); }
+  40% { transform: rotate(12deg) translateX(1px); }
+  60% { transform: rotate(-10deg) translateX(-1px); }
+  80% { transform: rotate(8deg) translateX(1px); }
+}
+
+.bell-alert-shake {
+  animation: bell-alert-shake 0.9s ease-in-out infinite;
+  transform-origin: top center;
+}

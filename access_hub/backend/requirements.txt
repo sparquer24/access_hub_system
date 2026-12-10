@@ -1,0 +1,54 @@
+flask>=3.0.3
+flask-cors>=4.0.0
+flask-sqlalchemy>=3.1.1
+flask-migrate>=4.0.5
+flask-bcrypt>=1.0.1
+flask-socketio>=5.3.6
+flask-caching>=2.1.0
+flask-jwt-extended>=4.6.0
+flasgger>=0.9.7.1
+gunicorn==21.2.0
+Werkzeug>=3.0.0
+blinker>=1.9.0
+python-dotenv>=1.0.1
+python-dateutil>=2.8.2
+
+# Database
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.29
+alembic>=1.13.1
+
+# Pydantic for config
+pydantic>=2.6.4
+pydantic-settings
+
+# Security
+pyjwt>=2.8.0
+
+# Cache
+redis>=5.0.3
+
+# Serialization
+marshmallow>=3.20.1
+
+# Image handling, CV, ML
+opencv-python
+Pillow
+albumentations>=1.4.0
+ultralytics>=8.3.0
+numpy<2.0.0
+onnxruntime
+
+# HTTP
+requests>=2.31.0
+
+# Browser push for desktop security alerts
+pywebpush>=2.0.0
+
+# PDF and Excel generation
+reportlab>=4.0.4
+openpyxl>=3.1.0
+pandas>=2.0.0
+
+# Utils
+psutil

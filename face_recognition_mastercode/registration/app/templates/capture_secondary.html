@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Visitor Details</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+    <style>
+        h1 {
+            text-align: center;
+            margin-bottom: 2rem;
+            color: #333;
+        }
+
+        form {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+
+        .submit-btn {
+            background: #2ecc71;
+            color: white;
+            border: none;
+            padding: 1rem 2rem;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 1rem;
+            display: block;
+            margin: 2rem auto 0;
+            transition: background 0.3s ease;
+        }
+
+        .submit-btn:hover {
+            background: #27ae60;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Visitor Information</h1>
+
+        <form method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="name">Full Name</label>
+                    <input type="text" name="name" id="name" required value="{{ reg.name if reg else '' }}">
+                </div>
+                <div class="form-group">
+                    <label for="phonenumber">Phone Number</label>
+                    <input type="text" name="phonenumber" id="phonenumber" required value="{{ reg.phonenumber if reg else '' }}">
+                </div>
+                <div class="form-group">
+                    <label for="location">Location</label>
+                    <input type="text" name="location" id="location" required value="{{ reg.location if reg else '' }}">
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="tower">Tower</label>
+                    <input type="text" name="tower" id="tower" required>
+                </div>
+                <div class="form-group">
+                    <label for="floor">Floor</label>
+                    <input type="number" name="floor" id="floor" required>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="purpose">Purpose of Visit</label>
+                    <input type="text" name="purpose" id="purpose" required>
+                </div>
+                <div class="form-group">
+                    <label for="whom">Whom to Visit</label>
+                    <input type="text" name="whom" id="whom" required>
+                </div>
+            </div>
+
+            <button type="submit" class="submit-btn">Submit</button>
+        </form>
+    </div>
+</body>
+</html>

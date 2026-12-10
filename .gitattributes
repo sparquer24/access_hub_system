@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings or bash on Linux fails with "$'\r': command not found"
+*.sh  text eol=lf
+# Batch scripts are Windows-only
+*.bat text eol=crlf

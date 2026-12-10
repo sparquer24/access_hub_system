@@ -1,0 +1,15 @@
+{
+  "short_name": "AccessHub",
+  "name": "AccessHub - Integrated Access Control",
+  "icons": [
+    {
+      "src": "logo.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    }
+  ],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#DB2777",
+  "background_color": "#F4F4FF"
+}

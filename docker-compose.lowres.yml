@@ -1,0 +1,29 @@
+# Low-resource profile for a small machine (less GPU memory, RAM and CPU).
+#   docker compose -f docker-compose.yml -f docker-compose.lowres.yml up -d
+#
+# 3 FPS per camera, motion gate on, one detector and recognizer, small GPU batches.
+# Biggest extra saving: give each camera its sub-stream (camera > source config >
+# substream_url) and never register the same RTSP URL twice. Override any value in .env.
+services:
+  camera_manager:
+    environment:
+      MAX_FPS: "${MAX_FPS:-3}"
+      MOTION_GATE_ENABLED: "${MOTION_GATE_ENABLED:-true}"
+      PREVIEW_INTERVAL_SECONDS: "${PREVIEW_INTERVAL_SECONDS:-10}"
+
+  object_detector:
+    deploy:
+      replicas: ${DETECTOR_REPLICAS:-1}
+    environment:
+      DETECT_BATCH_SIZE: "${DETECT_BATCH_SIZE:-2}"
+      TORCH_THREADS: "${DETECTOR_TORCH_THREADS:-4}"
+      # Frames held unacked per cycle; keeps a slow detector's socket from filling up
+      PREFETCH_COUNT: "${DETECTOR_PREFETCH:-16}"
+
+  face_recognizer:
+    deploy:
+      replicas: ${RECOGNIZER_REPLICAS:-1}
+    environment:
+      GPU_MEM_LIMIT_MB: "${GPU_MEM_LIMIT_MB:-512}"
+      ORT_THREADS: "${RECOGNIZER_ORT_THREADS:-2}"
+      LIVE_VIEW_FRAME_TTL: "${LIVE_VIEW_FRAME_TTL:-5}"

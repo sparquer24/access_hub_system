@@ -1,0 +1,7 @@
+# Developer tools: tests, formatting, type checks. Not installed in the server image.
+-r requirements.txt
+pytest>=8.0
+black>=24.3.0
+isort>=5.13.2
+mypy>=1.8.0
+pypdf>=4.0  # reads generated event-pass PDFs in tests

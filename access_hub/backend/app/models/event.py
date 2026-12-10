@@ -1,0 +1,219 @@
+"""
+Event Management: events, their registration types, registrations (one QR
+each), the people on each registration, and per-person check-ins.
+
+Independent of Visitor Management: nothing here touches visitor tables or
+visitor quotas. All datetimes are naive UTC; the API converts to and from the
+event's own time zone.
+"""
+import uuid
+from datetime import datetime
+
+from ..extensions import db
+
+
+def _uuid():
+    return str(uuid.uuid4())
+
+
+# Registration statuses
+PENDING = 'PENDING'
+CONFIRMED = 'CONFIRMED'
+REJECTED = 'REJECTED'
+CANCELLED = 'CANCELLED'
+ACTIVE_STATUSES = (PENDING, CONFIRMED)  # these hold capacity
+
+# Event statuses / visibility
+DRAFT = 'DRAFT'
+PUBLISHED = 'PUBLISHED'
+EVENT_CANCELLED = 'CANCELLED'
+PUBLIC = 'PUBLIC'
+UNLISTED = 'UNLISTED'
+
+# Registration type kinds
+INDIVIDUAL = 'INDIVIDUAL'
+GROUP = 'GROUP'
+COMPANY = 'COMPANY'
+
+# Pass categories (printed on the pass; independent of kind, which drives capacity)
+PASS_GENERAL = 'GENERAL'
+PASS_VIP = 'VIP'
+PASS_SPEAKER = 'SPEAKER'
+PASS_STAFF = 'STAFF'
+PASS_GROUP = 'GROUP'
+PASS_CATEGORIES = (PASS_GENERAL, PASS_VIP, PASS_SPEAKER, PASS_STAFF, PASS_GROUP)
+
+
+class EventCategory(db.Model):
+    """Organisation-defined event types (Conference, Workshop, ...)."""
+    __tablename__ = 'event_categories'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'), nullable=False, index=True)
+    name = db.Column(db.String(80), nullable=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (db.UniqueConstraint('organization_id', 'name', name='uq_event_categories_org_name'),)
+
+
+class Event(db.Model):
+    __tablename__ = 'events'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'), nullable=False, index=True)
+    category_id = db.Column(db.String(36), db.ForeignKey('event_categories.id', ondelete='SET NULL'), nullable=True)
+
+    title = db.Column(db.String(200), nullable=False)
+    slug = db.Column(db.String(120), nullable=False, unique=True, index=True)
+    description = db.Column(db.Text, nullable=True)
+    venue = db.Column(db.String(255), nullable=True)
+    timezone = db.Column(db.String(64), nullable=False, default='UTC')
+
+    start_at = db.Column(db.DateTime, nullable=False)
+    end_at = db.Column(db.DateTime, nullable=False)
+    registration_start = db.Column(db.DateTime, nullable=True)
+    registration_end = db.Column(db.DateTime, nullable=True)
+
+    visibility = db.Column(db.String(16), nullable=False, default=PUBLIC)
+    status = db.Column(db.String(16), nullable=False, default=DRAFT, index=True)
+    form_fields = db.Column(db.JSON, nullable=True)
+    allow_attendee_cancellation = db.Column(db.Boolean, nullable=False, default=True)
+    # Pass design: entry instructions and support contacts (JSON), and an optional
+    # banner (normalised image as a data URL, loaded only when asked for)
+    pass_settings = db.Column(db.JSON, nullable=True)
+    banner_image = db.deferred(db.Column(db.Text, nullable=True))
+    banner_version = db.Column(db.String(16), nullable=True)
+
+    published_at = db.Column(db.DateTime, nullable=True)
+    cancelled_at = db.Column(db.DateTime, nullable=True)
+    created_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    organization = db.relationship('Organization')
+    category = db.relationship('EventCategory')
+    registration_types = db.relationship(
+        'EventRegistrationType', back_populates='event', cascade='all, delete-orphan',
+        order_by='EventRegistrationType.sort_order',
+    )
+
+
+class EventBranding(db.Model):
+    """The organisation's look on event passes: logo and up to two colours.
+    Kept apart from Organization so loading an organisation never pulls the logo."""
+    __tablename__ = 'event_branding'
+
+    organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'), primary_key=True)
+    logo = db.deferred(db.Column(db.Text, nullable=True))  # normalised PNG as a data URL
+    logo_version = db.Column(db.String(16), nullable=True)
+    primary_color = db.Column(db.String(7), nullable=True)  # '#RRGGBB'
+    accent_color = db.Column(db.String(7), nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class EventRegistrationType(db.Model):
+    __tablename__ = 'event_registration_types'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    event_id = db.Column(db.String(36), db.ForeignKey('events.id', ondelete='CASCADE'), nullable=False, index=True)
+    name = db.Column(db.String(80), nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    kind = db.Column(db.String(16), nullable=False, default=INDIVIDUAL)
+    capacity = db.Column(db.Integer, nullable=True)  # participants; NULL = unlimited
+    min_participants = db.Column(db.Integer, nullable=False, default=1)
+    max_participants_per_registration = db.Column(db.Integer, nullable=False, default=1)
+    requires_approval = db.Column(db.Boolean, nullable=False, default=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    pass_category = db.Column(db.String(16), nullable=False, default=PASS_GENERAL, server_default=PASS_GENERAL)
+    access_areas = db.Column(db.JSON, nullable=True)  # ['Main hall', 'VIP lounge', ...]
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    event = db.relationship('Event', back_populates='registration_types')
+
+
+class EventRegistration(db.Model):
+    """One registration = one QR pass, for one or many participants."""
+    __tablename__ = 'event_registrations'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    event_id = db.Column(db.String(36), db.ForeignKey('events.id', ondelete='CASCADE'), nullable=False, index=True)
+    registration_type_id = db.Column(db.String(36), db.ForeignKey('event_registration_types.id'), nullable=False, index=True)
+    registration_number = db.Column(db.String(16), nullable=False)
+
+    contact_name = db.Column(db.String(150), nullable=False)
+    contact_email = db.Column(db.String(255), nullable=True)
+    contact_phone = db.Column(db.String(32), nullable=True)
+    company_name = db.Column(db.String(200), nullable=True)
+    participant_count = db.Column(db.Integer, nullable=False, default=1)
+
+    status = db.Column(db.String(16), nullable=False, default=PENDING, index=True)
+    registration_source = db.Column(db.String(16), nullable=False, default='PUBLIC')
+    access_token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    qr_version = db.Column(db.Integer, nullable=False, default=1)
+    over_capacity = db.Column(db.Boolean, nullable=False, default=False)
+    possible_duplicate = db.Column(db.Boolean, nullable=False, default=False)
+
+    approved_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    approved_at = db.Column(db.DateTime, nullable=True)
+    rejected_reason = db.Column(db.Text, nullable=True)
+    cancelled_at = db.Column(db.DateTime, nullable=True)
+    cancelled_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    cancel_reason = db.Column(db.Text, nullable=True)
+    created_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    event = db.relationship('Event')
+    registration_type = db.relationship('EventRegistrationType')
+    participants = db.relationship(
+        'EventParticipant', back_populates='registration', cascade='all, delete-orphan',
+        order_by='EventParticipant.position',
+    )
+
+    __table_args__ = (db.UniqueConstraint('event_id', 'registration_number', name='uq_event_registrations_number'),)
+
+
+class EventParticipant(db.Model):
+    __tablename__ = 'event_participants'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    registration_id = db.Column(db.String(36), db.ForeignKey('event_registrations.id', ondelete='CASCADE'), nullable=False, index=True)
+    event_id = db.Column(db.String(36), db.ForeignKey('events.id', ondelete='CASCADE'), nullable=False)
+    position = db.Column(db.Integer, nullable=False, default=0)
+
+    full_name = db.Column(db.String(150), nullable=False)
+    email = db.Column(db.String(255), nullable=True)
+    phone = db.Column(db.String(32), nullable=True)
+    designation = db.Column(db.String(150), nullable=True)
+    email_normalized = db.Column(db.String(255), nullable=True)
+    phone_normalized = db.Column(db.String(20), nullable=True)
+    extra = db.Column(db.JSON, nullable=True)  # organization, city, id_type, id_last4
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    registration = db.relationship('EventRegistration', back_populates='participants')
+    checkins = db.relationship('EventCheckin', cascade='all, delete-orphan', order_by='EventCheckin.checked_in_at')
+
+    __table_args__ = (
+        db.Index('ix_event_participants_event_email', 'event_id', 'email_normalized'),
+        db.Index('ix_event_participants_event_phone', 'event_id', 'phone_normalized'),
+    )
+
+
+class EventCheckin(db.Model):
+    """A participant arriving on one event day. Unique per person per day."""
+    __tablename__ = 'event_checkins'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    event_id = db.Column(db.String(36), db.ForeignKey('events.id', ondelete='CASCADE'), nullable=False, index=True)
+    registration_id = db.Column(db.String(36), db.ForeignKey('event_registrations.id', ondelete='CASCADE'), nullable=False, index=True)
+    participant_id = db.Column(db.String(36), db.ForeignKey('event_participants.id', ondelete='CASCADE'), nullable=False)
+    check_in_date = db.Column(db.Date, nullable=False)
+    checked_in_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    checked_in_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+
+    checked_in_by_user = db.relationship('User')
+
+    __table_args__ = (db.UniqueConstraint('participant_id', 'check_in_date', name='uq_event_checkins_participant_day'),)

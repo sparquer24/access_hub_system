@@ -1,0 +1,8 @@
+# Pinned dependencies for frame-extractor
+requests==2.31.0
+opencv-python-headless==4.10.0.84
+pika==1.3.2
+numpy==1.26.4
+# Live camera state, preview thumbnails and the camera manager's control channel
+redis==5.0.8
+

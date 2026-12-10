@@ -1,0 +1,513 @@
+# Access Hub: web app, backend and face-recognition pipeline.
+# All secrets and site-specific values come from .env (copy .env.example).
+# nginx (the frontend service) is the only public entry point; other ports are
+# published on BIND_ADDRESS (127.0.0.1 by default) for local tools only.
+
+x-rabbitmq-auth: &rabbitmq-auth
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+
+x-internal-key: &internal-key
+  INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?set INTERNAL_SERVICE_KEY in .env}
+
+x-backend-client: &backend-client
+  INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?set INTERNAL_SERVICE_KEY in .env}
+  ACCESS_HUB_URL: http://backend:5001
+
+services:
+  # ---------------------------------------------------------------------------
+  # Infrastructure
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:15
+    container_name: postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-access_hub}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./access_hub/postgres-init:/docker-entrypoint-initdb.d
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # pg_dump into ./backups every BACKUP_INTERVAL_HOURS: one file per weekday and one
+  # per month, overwritten in rotation. Restore:
+  #   docker compose exec -T postgres pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
+  db_backup:
+    image: postgres:15
+    container_name: db_backup
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-admin}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-access_hub}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          tmp=/backups/.$${PGDATABASE}.in-progress
+          day=/backups/$${PGDATABASE}_$$(date -u +%a).dump
+          month=/backups/$${PGDATABASE}_month_$$(date -u +%m).dump
+          if pg_dump -Fc -f "$$tmp" && cp "$$tmp" "$$month" && mv "$$tmp" "$$day"; then
+            echo "$$(date -u) backup ok: $$day and $$month ($$(du -h "$$day" | cut -f1))"
+          else
+            echo "$$(date -u) BACKUP FAILED"
+          fi
+          sleep $$(( BACKUP_INTERVAL_HOURS * 3600 ))
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    container_name: redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:6379:6379"
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+      # CLI tools (incl. the healthcheck) start their own Erlang VM; 2 schedulers is plenty.
+      RABBITMQ_CTL_ERL_ARGS: "+S 2:2"
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5672:5672"     # AMQP
+      - "${BIND_ADDRESS:-127.0.0.1}:15672:15672"   # management UI
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      # Each check starts a CLI VM, so check often only while starting up.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      start_period: 120s
+      start_interval: 3s
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0   # pinned: an upgrade migrates the face database
+    container_name: qdrant
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      # No curl in the image; bash /dev/tcp calls /readyz
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # RTSP relay for a local webcam (webcam.bat publishes rtsp://localhost:8554/webcam;
+  # register the camera in the app as rtsp://mediamtx:8554/webcam)
+  mediamtx:
+    image: bluenviron/mediamtx:1.9.3
+    container_name: mediamtx
+    ports:
+      - "127.0.0.1:8554:8554"
+    networks:
+      - core_net
+    restart: unless-stopped
+
+  qdrant_api:
+    build:
+      context: ./access_hub/qdrant-api
+      dockerfile: Dockerfile
+    container_name: access_hub-qdrant_api-1
+    environment:
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      VECTOR_SIZE: "512"
+      QDRANT_COLLECTION: vector-embeddings
+      QDRANT_SCORE_THRESHOLD: "${QDRANT_SCORE_THRESHOLD:-0.45}"
+      DUPLICATE_THRESHOLD: "${DUPLICATE_THRESHOLD:-0.45}"
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+
+  # ---------------------------------------------------------------------------
+  # Web application
+  # ---------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./access_hub/backend
+      dockerfile: Dockerfile
+    container_name: fullstack-backend
+    # Migrations run before serving (the backend owns the shared schema)
+    command: sh -c "flask db upgrade && gunicorn -c gunicorn.conf.py wsgi:app"
+    environment:
+      <<: *internal-key
+      FLASK_APP: wsgi.py
+      ENVIRONMENT: ${ENVIRONMENT:-dev}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-access_hub}
+      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-access_hub}
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_API_URL: http://access_hub-qdrant_api-1:8000
+      FASTAPI_EMBEDDING_URL: http://access_hub-qdrant_api-1:8000/embedding
+      FASTAPI_EMBEDDING_URL_VMS: http://access_hub-qdrant_api-1:8000/embedding
+      # Live view, camera health, previews and processing switches (db 2, shared with the pipeline)
+      LIVE_VIEW_REDIS_URL: redis://redis:6379/2
+      CAMERA_STATE_REDIS_URL: redis://redis:6379/2
+      CAMERA_LOG_RETENTION_DAYS: "${CAMERA_LOG_RETENTION_DAYS:-30}"
+      # Browser origins: local/LAN, SERVER_NAME and DOCS_SERVER_NAME always, plus
+      # CORS_ORIGINS (comma-separated)
+      SERVER_NAME: "${SERVER_NAME:-localhost}"
+      API_SERVER_NAME: "${API_SERVER_NAME:-}"
+      DOCS_SERVER_NAME: "${DOCS_SERVER_NAME:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      # Host Swagger's "Try it out" calls: the API host when it has its own name
+      SWAGGER_HOST: "${API_SERVER_NAME:-${SERVER_NAME:-localhost}}"
+      # Browser push keys: keep fixed, changing them drops every subscription
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
+      # Used only by `manage.py seed-all` when it creates logins / demo cameras
+      SEED_SUPERADMIN_PASSWORD: "${SEED_SUPERADMIN_PASSWORD:-}"
+      SEED_USER_PASSWORD: "${SEED_USER_PASSWORD:-}"
+      RTSP_STREAM_ENTRY: "${RTSP_STREAM_ENTRY:-}"
+      RTSP_STREAM_EXIT: "${RTSP_STREAM_EXIT:-}"
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5001:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      qdrant_api:
+        condition: service_started
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 90s   # migrations run first
+
+  # nginx: serves the React build and proxies /api, /socket.io and /uploads to the
+  # backend. Config: access_hub/frontend/nginx/templates/default.conf.template
+  frontend:
+    build:
+      context: ./access_hub/frontend
+      dockerfile: Dockerfile
+      args:
+        REACT_APP_API_BASE_URL: ${REACT_APP_API_BASE_URL:-}
+    container_name: fullstack-frontend
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+      # Own hosts for the API and Swagger (empty = served from SERVER_NAME)
+      API_SERVER_NAME: ${API_SERVER_NAME:-}
+      DOCS_SERVER_NAME: ${DOCS_SERVER_NAME:-}
+      BACKEND_HOST: backend
+      BACKEND_PORT: "5001"
+      CLIENT_MAX_BODY_SIZE: ${CLIENT_MAX_BODY_SIZE:-20m}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${PLAIN_HTTP_PORT:-3000}:8080"   # plain HTTP, no redirect to HTTPS
+    volumes:
+      - ./access_hub/certbot/conf:/etc/letsencrypt:ro
+      - ./access_hub/certbot/www:/var/www/certbot:ro
+    depends_on:
+      - backend
+    networks:
+      - core_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Renews Let's Encrypt certificates (nginx reloads them on its own). First issue:
+  # see README.md "HTTPS certificate".
+  certbot:
+    image: certbot/certbot:v2.11.0
+    container_name: certbot
+    volumes:
+      - ./access_hub/certbot/conf:/etc/letsencrypt
+      - ./access_hub/certbot/www:/var/www/certbot
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done"]
+    restart: unless-stopped
+
+  # Legacy standalone registration worker. Opt-in:
+  #   docker compose --profile legacy-registration up -d celery
+  celery:
+    build:
+      context: ./face_recognition_mastercode/registration
+      dockerfile: Dockerfile
+    container_name: registration_celery
+    command: celery -A main.celery worker --loglevel=info
+    profiles: ["legacy-registration"]
+    environment:
+      NO_ALBUMENTATIONS_UPDATE: "1"
+      AUTO_CREATE_TABLES: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-access_hub}
+      QDRANT_API_URL: http://access_hub-qdrant_api-1:8000/embedding
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      qdrant_api:
+        condition: service_started
+      backend:
+        condition: service_started
+    networks:
+      - core_net
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Face recognition pipeline
+  # camera_manager -> frames_queue -> object_detector -> object_detection -> face_recognizer
+  # Cameras are registered in the web app (Organization > Cameras), not here.
+  # ---------------------------------------------------------------------------
+
+  # Bounds the live-frame queues (latest frame wins): frames older than
+  # FRAME_QUEUE_TTL_MS are dropped by the broker. Keep it a little below the
+  # services' MAX_FRAME_AGE_SECONDS. RabbitMQ has no volume, so this is re-applied on start.
+  rabbitmq_policies:
+    image: curlimages/curl:8.10.1
+    container_name: rabbitmq_policies
+    command:
+      - --retry
+      - "10"
+      - --retry-delay
+      - "2"
+      - --retry-connrefused
+      - -fsS
+      - -u
+      - ${RABBITMQ_USER}:${RABBITMQ_PASSWORD}
+      - -X
+      - PUT
+      - -H
+      - "content-type: application/json"
+      - http://rabbitmq:15672/api/policies/%2F/live-frames
+      - -d
+      - '{"pattern": "^(frames_queue|object_detection)$$", "apply-to": "queues", "priority": 0, "definition": {"max-length": ${FRAME_QUEUE_MAX_LENGTH:-30}, "message-ttl": ${FRAME_QUEUE_TTL_MS:-1500}, "overflow": "drop-head"}}'
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: "no"
+
+  # One frame-extractor process per enabled camera, for every organization.
+  # Camera changes in the web app apply within seconds (Redis control channel).
+  camera_manager:
+    build:
+      context: ./face_recognition_mastercode
+      dockerfile: frame-extractor/Dockerfile
+    container_name: camera_manager
+    command: ["python3", "manager.py"]
+    stop_grace_period: 30s
+    environment:
+      <<: [*rabbitmq-auth, *backend-client]
+      QUEUE_NAME: frames_queue
+      USE_GPU: "false"
+      MAX_FPS: "${MAX_FPS:-5}"
+      CAMERA_STATE_REDIS_URL: redis://redis:6379/2
+      PREVIEW_INTERVAL_SECONDS: "${PREVIEW_INTERVAL_SECONDS:-5}"
+      PREVIEW_WIDTH: "${PREVIEW_WIDTH:-640}"
+      PREVIEW_JPEG_QUALITY: "${PREVIEW_JPEG_QUALITY:-80}"
+      # Motion gate: still scenes send one frame per MOTION_KEEPALIVE_SECONDS.
+      # A camera can override it with source_config.motion_gate.
+      MOTION_GATE_ENABLED: "${MOTION_GATE_ENABLED:-false}"
+      MOTION_KEEPALIVE_SECONDS: "${MOTION_KEEPALIVE_SECONDS:-1}"
+      MOTION_HOLD_SECONDS: "${MOTION_HOLD_SECONDS:-2}"
+      # Optional comma-separated organization ids: run only these organizations' cameras
+      CAMERA_ORGANIZATION_IDS: "${CAMERA_ORGANIZATION_IDS:-}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: unless-stopped
+
+  object_detector:
+    build:
+      context: ./face_recognition_mastercode
+      dockerfile: object-detector/Dockerfile
+    deploy:
+      replicas: ${DETECTOR_REPLICAS:-1}
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      <<: *rabbitmq-auth
+      INPUT_QUEUE: frames_queue
+      OUTPUT_QUEUE: object_detection
+      MODEL_PATH: face_detector.pt
+      FACE_DETECT_CONF: "${FACE_DETECT_CONF:-0.4}"
+      PERSON_DETECTOR_ENABLED: "${PERSON_DETECTOR_ENABLED:-auto}"
+      # true = GPU when it passes a startup test, else CPU
+      USE_GPU: "${DETECTOR_USE_GPU:-true}"
+      GPU_PROBE_TIMEOUT_SECONDS: "${GPU_PROBE_TIMEOUT_SECONDS:-60}"
+      DETECT_STALL_SECONDS: "${DETECT_STALL_SECONDS:-90}"
+      DETECT_BATCH_SIZE: "${DETECT_BATCH_SIZE:-8}"
+      MAX_FRAME_AGE_SECONDS: "${MAX_FRAME_AGE_SECONDS:-2}"
+      LATEST_FRAME_WINS: "${LATEST_FRAME_WINS:-true}"
+      TORCH_THREADS: "${DETECTOR_TORCH_THREADS:-4}"
+      CPU_MODEL_BATCH: "${DETECTOR_CPU_BATCH:-1}"
+      DETECT_IMGSZ: "${DETECT_IMGSZ:-640}"
+      PERF_METRICS_REDIS_URL: redis://redis:6379/2
+      YOLO_CONFIG_DIR: /tmp/Ultralytics
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: unless-stopped
+
+  face_recognizer:
+    build:
+      context: ./face_recognition_mastercode
+      dockerfile: face-recognizer/Dockerfile
+    deploy:
+      replicas: ${RECOGNIZER_REPLICAS:-1}
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      <<: [*rabbitmq-auth, *backend-client]
+      INPUT_QUEUE: object_detection
+      STREAM_QUEUE: live_stream
+      QDRANT_API_URL: http://access_hub-qdrant_api-1:8000/retrieval/single
+      QDRANT_API_URL_AMS: http://access_hub-qdrant_api-1:8000/retrieval/single
+      QDRANT_API_BATCH_URL: http://access_hub-qdrant_api-1:8000/retrieval/batch
+      QDRANT_API_BATCH_URL_AMS: http://access_hub-qdrant_api-1:8000/retrieval/batch
+      # Redis: event de-duplication across replicas (db 1); live view / camera state / metrics (db 2)
+      EVENT_GATE_REDIS_URL: redis://redis:6379/1
+      LIVE_VIEW_ENABLED: "${LIVE_VIEW_ENABLED:-true}"
+      LIVE_VIEW_REDIS_URL: redis://redis:6379/2
+      CAMERA_STATE_REDIS_URL: redis://redis:6379/2
+      PERF_METRICS_REDIS_URL: redis://redis:6379/2
+      ORT_THREADS: "${RECOGNIZER_ORT_THREADS:-4}"
+      USE_GPU: "${RECOGNIZER_USE_GPU:-true}"
+      GPU_MEM_LIMIT_MB: "${GPU_MEM_LIMIT_MB:-1024}"
+      GPU_PROBE_TIMEOUT_SECONDS: "${GPU_PROBE_TIMEOUT_SECONDS:-60}"
+      RECOGNIZE_STALL_SECONDS: "${RECOGNIZE_STALL_SECONDS:-90}"
+      MAX_FRAME_AGE_SECONDS: "${MAX_FRAME_AGE_SECONDS:-2}"
+      PREFETCH_COUNT: "${RECOGNIZER_PREFETCH:-1}"
+      LATEST_FRAME_WINS: "${RECOGNIZER_LATEST_FRAME_WINS:-true}"
+      # Anti-spoofing (faces shown on a phone / screen / photo)
+      ANTI_SPOOF_ENABLED: "${ANTI_SPOOF_ENABLED:-true}"
+      ANTI_SPOOF_THRESHOLD: "${ANTI_SPOOF_THRESHOLD:-0.6}"
+      ANTI_SPOOF_MIN_EYE_DISTANCE: "${ANTI_SPOOF_MIN_EYE_DISTANCE:-22}"
+      ANTI_SPOOF_MAX_YAW: "${ANTI_SPOOF_MAX_YAW:-0.35}"
+      ANTI_SPOOF_MIN_PITCH: "${ANTI_SPOOF_MIN_PITCH:-0.25}"
+      ANTI_SPOOF_MAX_PITCH: "${ANTI_SPOOF_MAX_PITCH:-0.75}"
+      ANTI_SPOOF_MIN_SHARPNESS: "${ANTI_SPOOF_MIN_SHARPNESS:-20}"
+      # Matching: minimum similarity and required lead over the next-closest person
+      MATCH_THRESHOLD: "${MATCH_THRESHOLD:-0.45}"
+      MATCH_MARGIN: "${MATCH_MARGIN:-0.06}"
+      # Face tracking and quality gates
+      MIN_FACE_SIZE: "${MIN_FACE_SIZE:-32}"
+      TRACK_MIN_VOTES: "${TRACK_MIN_VOTES:-3}"
+      TRACK_MIN_UNKNOWN_VOTES: "${TRACK_MIN_UNKNOWN_VOTES:-2}"
+      TRACK_VERIFY_TIMEOUT_SECONDS: "${TRACK_VERIFY_TIMEOUT_SECONDS:-2.0}"
+      TRACK_MAX_AGE_SECONDS: "${TRACK_MAX_AGE_SECONDS:-3.0}"
+      RECOGNIZED_SKIP_SECONDS: "${RECOGNIZED_SKIP_SECONDS:-3.0}"
+      TRACK_SIZE_RATIO: "${TRACK_SIZE_RATIO:-2.8}"
+      UNKNOWN_COOLDOWN_SECONDS: "${UNKNOWN_COOLDOWN_SECONDS:-10}"
+      UNKNOWN_RECHECK_SECONDS: "${UNKNOWN_RECHECK_SECONDS:-3.0}"
+      FUSION_ENABLED: "${FUSION_ENABLED:-true}"
+      FUSION_MIN_VOTES: "${FUSION_MIN_VOTES:-2}"
+      TRACK_EVENT_ONCE: "${TRACK_EVENT_ONCE:-true}"
+      UNKNOWN_SWAP_SIMILARITY: "${UNKNOWN_SWAP_SIMILARITY:-0.2}"
+      RECOGNITION_STATS_SECONDS: "${RECOGNITION_STATS_SECONDS:-60}"
+      MAX_YAW_RATIO: "${MAX_YAW_RATIO:-0.60}"
+      MIN_PITCH_RATIO: "${MIN_PITCH_RATIO:-0.15}"
+      MAX_PITCH_RATIO: "${MAX_PITCH_RATIO:-0.85}"
+      MIN_EYE_DISTANCE: "${MIN_EYE_DISTANCE:-15}"
+      # Event snapshots
+      SNAPSHOT_MAX_SIDE: "${SNAPSHOT_MAX_SIDE:-640}"
+      SNAPSHOT_JPEG_QUALITY: "${SNAPSHOT_JPEG_QUALITY:-85}"
+      SNAPSHOT_HOLD_SECONDS: "${SNAPSHOT_HOLD_SECONDS:-3}"
+      # Re-identification of recently confirmed people (0 = off)
+      REID_MEMORY_SECONDS: "${REID_MEMORY_SECONDS:-900}"
+      REID_MATCH_THRESHOLD: "${REID_MATCH_THRESHOLD:-0.5}"
+      BODY_REID_ENABLED: "${BODY_REID_ENABLED:-true}"
+      BODY_REID_TTL_SECONDS: "${BODY_REID_TTL_SECONDS:-900}"
+      BODY_REID_THRESHOLD: "${BODY_REID_THRESHOLD:-0.92}"
+      BODY_REID_MARGIN: "${BODY_REID_MARGIN:-0.06}"
+    volumes:
+      - ./face_recognition_mastercode/annotated_images:/app/output_images
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      qdrant_api:
+        condition: service_healthy
+    networks:
+      - core_net
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  qdrant_data:
+
+networks:
+  core_net:
+    name: core_net

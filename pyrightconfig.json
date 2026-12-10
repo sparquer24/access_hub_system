@@ -1,0 +1,8 @@
+{
+  "extraPaths": [
+    "face_recognition_mastercode/face-recognizer",
+    "face_recognition_mastercode/frame-extractor",
+    "face_recognition_mastercode/object-detector",
+    "access_hub/backend"
+  ]
+}
