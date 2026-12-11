@@ -12,8 +12,11 @@ import {
 import { publicEventsService, apiFieldErrors, apiMessage, eventPageUrl, passUrl } from '../../services/eventsService';
 import RegistrationForm from '../../components/events/RegistrationForm';
 import PassCard from '../../components/events/PassCard';
+import UpiPayment from '../../components/events/UpiPayment';
 import { DateTile } from '../../components/events/PublicEventCard';
-import { downloadIcs, fmtDate, fmtDateTime, fmtRange, fmtTime, shareLink } from '../../components/events/eventUtils';
+import {
+  awaitingPayment, copyText, downloadIcs, fmtDate, fmtDateTime, fmtRange, fmtTime, shareLink,
+} from '../../components/events/eventUtils';
 import PublicShell from './PublicShell';
 
 const Fact = ({ icon: Icon, label, children }) => (
@@ -200,7 +203,32 @@ const PublicEventPage = () => {
 
         {/* Registration */}
         <section ref={formRef} id="registration" className="ah-card scroll-mt-20 p-4 sm:p-7 lg:p-8">
-          {done ? (
+          {done && awaitingPayment(done.status, done.payment?.status) ? (
+            <div className="space-y-5">
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="mt-0.5 h-7 w-7 shrink-0 text-green-600" aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-xl font-bold text-fg">Registration saved: now pay</h2>
+                  <p className="text-sm text-fg-muted">
+                    Registration <span className="font-mono font-semibold text-fg">{done.registration_number}</span>.
+                    Your QR pass is issued once the organiser confirms your payment.
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                <p className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span><strong>Save your pass link now.</strong> Nothing is emailed to you. Your QR pass appears there once your payment is confirmed.</span>
+                </p>
+                <div className="mt-2 flex items-center gap-2 rounded-lg bg-white/70 px-3 py-1.5">
+                  <a href={passUrl(done.pass_token)} className="min-w-0 flex-1 break-all font-mono text-xs text-amber-900 underline">{passUrl(done.pass_token)}</a>
+                  <button type="button" className="ah-btn ah-btn-sm ah-btn-ghost shrink-0"
+                    onClick={async () => { if (await copyText(passUrl(done.pass_token))) message.success('Pass link copied'); }}>Copy</button>
+                </div>
+              </div>
+              <UpiPayment token={done.pass_token} pass={done} onUpdated={(p) => setDone({ ...p, pass_token: done.pass_token })} />
+            </div>
+          ) : done ? (
             <div className="space-y-5">
               <div className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-7 w-7 shrink-0 text-green-600" aria-hidden="true" />

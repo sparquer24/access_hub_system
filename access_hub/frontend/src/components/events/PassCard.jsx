@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { BrandMark } from '../brand/BrandMark';
 import { assetUrl } from '../../services/eventsService';
-import { copyText, fmtDate, fmtTime } from './eventUtils';
+import { awaitingPayment, copyText, fmtDate, fmtTime } from './eventUtils';
 import { categoryOf, initials, PASS, PASS_STATUS, readableOn } from './passDesign';
 import PassPreviewModal, { usePassDownload } from './PassPreviewModal';
 
@@ -60,7 +60,9 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
   const primary = brand.primary_color || PASS.defaultPrimary;
   const accent = brand.accent_color || PASS.defaultAccent;
   const orgName = brand.organization_name || event.organization_name;
-  const status = event.status === 'CANCELLED' ? 'EVENT_CANCELLED' : pass.status;
+  const unpaid = awaitingPayment(pass.status, pass.payment?.status);
+  const status = event.status === 'CANCELLED' ? 'EVENT_CANCELLED' : unpaid ? 'PAYMENT_DUE' : pass.status;
+  const canDownload = pdf && pass.pdf_available !== false; // no PDF before the payment is confirmed
   const isGroup = pass.participant_count > 1;
   const start = event.start_at;
   const end = event.end_at;
@@ -89,7 +91,8 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
       ) : (
         <div className="flex items-center justify-center rounded-2xl border-2 border-dashed px-5 text-sm"
           style={{ width: qrSize + 26, height: qrSize + 26, borderColor: '#C7D2FE', color: PASS.inkSubtle }}>
-          {pass.status === 'PENDING' ? 'Your QR code appears here once the organiser approves.' : 'No QR code: this pass can’t be used for entry.'}
+          {unpaid ? 'Your QR code appears here once your payment is confirmed.'
+            : pass.status === 'PENDING' ? 'Your QR code appears here once the organiser approves.' : 'No QR code: this pass can’t be used for entry.'}
         </div>
       )}
       <Label className="mt-3">Registration no.</Label>
@@ -229,7 +232,7 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
       </article>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-        {pdf && (
+        {canDownload && (
           <>
             <button type="button" className="ah-btn ah-btn-md ah-btn-primary w-full sm:w-auto" disabled={Boolean(busy)}
               onClick={() => download('a4', () => pdf('a4'), `${fileBase}.pdf`)}>
@@ -258,7 +261,7 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
           </button>
         )}
       </div>
-      {pdf && (
+      {canDownload && (
         <PassPreviewModal open={preview} onClose={() => setPreview(false)} title={`Pass ${pass.registration_number}`}
           load={(format) => pdf(format)} />
       )}

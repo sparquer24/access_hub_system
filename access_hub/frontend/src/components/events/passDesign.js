@@ -45,6 +45,7 @@ export const defaultCategory = (kind) => (kind === 'GROUP' || kind === 'COMPANY'
 export const PASS_STATUS = {
   CONFIRMED: { label: 'Confirmed', bg: '#DCFCE7', fg: '#166534' },
   PENDING: { label: 'Awaiting approval', bg: '#FEF3C7', fg: '#92400E' },
+  PAYMENT_DUE: { label: 'Awaiting payment', bg: '#FEF3C7', fg: '#92400E' },
   REJECTED: { label: 'Not approved', bg: '#FEE2E2', fg: '#991B1B' },
   CANCELLED: { label: 'Cancelled', bg: '#EEF0F5', fg: '#475569' },
   EVENT_CANCELLED: { label: 'Event cancelled', bg: '#FEE2E2', fg: '#991B1B' },

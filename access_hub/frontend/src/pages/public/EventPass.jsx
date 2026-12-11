@@ -8,7 +8,8 @@ import { Modal, message } from 'antd';
 import { publicEventsService, apiMessage } from '../../services/eventsService';
 import { CalendarPlus } from 'lucide-react';
 import PassCard from '../../components/events/PassCard';
-import { downloadIcs } from '../../components/events/eventUtils';
+import UpiPayment, { PaymentReceipt } from '../../components/events/UpiPayment';
+import { awaitingPayment, downloadIcs } from '../../components/events/eventUtils';
 import PublicShell from './PublicShell';
 
 const EventPass = () => {
@@ -39,6 +40,9 @@ const EventPass = () => {
     },
   });
 
+  const unpaid = pass && awaitingPayment(pass.status, pass.payment?.status);
+  const expired = pass?.status === 'CANCELLED' && pass.cancel_reason === 'Payment not received in time';
+
   if (notFound) {
     return (
       <PublicShell narrow>
@@ -60,13 +64,19 @@ const EventPass = () => {
             <h1 className="font-display text-2xl font-bold text-fg">Your event pass</h1>
             <p className="text-sm text-fg-muted">
               {pass.status === 'CONFIRMED' && 'Show the QR code at the entrance. One code covers everyone on this registration.'}
-              {pass.status === 'PENDING' && 'Waiting for the organiser to approve. Come back to this page: the QR code appears here once approved.'}
+              {unpaid && pass.payment.status === 'DUE' && 'Pay by UPI below. Your QR code appears here once the organiser confirms your payment.'}
+              {unpaid && pass.payment.status === 'SUBMITTED' && 'Your payment is being checked. The QR code appears here once it is confirmed.'}
+              {pass.status === 'PENDING' && !unpaid && 'Waiting for the organiser to approve. Come back to this page: the QR code appears here once approved.'}
               {pass.status === 'REJECTED' && `The organiser didn’t approve this registration.${pass.rejected_reason ? ` Reason: ${pass.rejected_reason}` : ''}`}
-              {pass.status === 'CANCELLED' && 'This registration has been cancelled.'}
+              {pass.status === 'CANCELLED' && !expired && 'This registration has been cancelled.'}
+              {expired && 'This registration was released because the payment wasn’t received within 24 hours. '
+                + 'If you already paid, contact the organiser with your UPI reference number.'}
             </p>
           </div>
+          {unpaid && <UpiPayment token={token} pass={pass} onUpdated={setPass} />}
           <PassCard pass={pass} link={window.location.href}
             pdf={(format, o = {}) => publicEventsService.passPdf(token, { format, per_attendee: o.perAttendee ? 1 : undefined })} />
+          <PaymentReceipt payment={pass.payment} />
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             {pass.event?.slug && (
               <Link to={`/e/${pass.event.slug}`} className="text-sm font-semibold text-brand-700 hover:underline">About this event</Link>

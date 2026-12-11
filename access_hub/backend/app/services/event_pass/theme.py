@@ -44,6 +44,7 @@ MARK_TO = HexColor('#9333EA')
 STATUS_STYLES = {
     'CONFIRMED': {'label': 'Confirmed', 'fill': HexColor('#DCFCE7'), 'text': HexColor('#166534'), 'icon': 'check'},
     'PENDING': {'label': 'Awaiting approval', 'fill': HexColor('#FEF3C7'), 'text': HexColor('#92400E'), 'icon': 'clock'},
+    'PAYMENT_DUE': {'label': 'Awaiting payment', 'fill': HexColor('#FEF3C7'), 'text': HexColor('#92400E'), 'icon': 'clock'},
     'REJECTED': {'label': 'Not approved', 'fill': HexColor('#FEE2E2'), 'text': HexColor('#991B1B'), 'icon': 'cross'},
     'CANCELLED': {'label': 'Cancelled', 'fill': HexColor('#EEF0F5'), 'text': HexColor('#475569'), 'icon': 'cross'},
     'EVENT_CANCELLED': {'label': 'Event cancelled', 'fill': HexColor('#FEE2E2'), 'text': HexColor('#991B1B'), 'icon': 'cross'},

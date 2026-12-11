@@ -7,12 +7,12 @@
 import React, { useEffect, useState } from 'react';
 import { Modal, message } from 'antd';
 import {
-  AlertCircle, ArrowLeft, Building2, CalendarDays, Eye, EyeOff, FileText, ImagePlus, Layers, Plus, Settings2, Ticket,
-  Trash2, User, Users,
+  AlertCircle, ArrowLeft, Building2, CalendarDays, Eye, EyeOff, FileText, ImagePlus, IndianRupee, Layers, Plus, Settings2,
+  Ticket, Trash2, User, Users,
 } from 'lucide-react';
 import { eventsService, apiFieldErrors, apiMessage, assetUrl } from '../../services/eventsService';
 import { getTimezoneOptionsWith, getBrowserTimezone } from '../../utils/timezones';
-import { FORM_FIELDS, KIND } from './eventUtils';
+import { fmtMoney, FORM_FIELDS, KIND, quote } from './eventUtils';
 import { defaultCategory, PASS_CATEGORIES, readImageFile } from './passDesign';
 import PassPreviewModal from './PassPreviewModal';
 
@@ -39,6 +39,7 @@ const newType = (kind = 'INDIVIDUAL') => ({
   description: '',
   pass_category: defaultCategory(kind),
   access_text: '',
+  price: '',
 });
 
 const EMPTY_PASS_SETTINGS = { entry_instructions: '', support_email: '', support_phone: '', support_website: '' };
@@ -91,6 +92,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
   const [bannerChanged, setBannerChanged] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewCategory, setPreviewCategory] = useState('');
+  const [payments, setPayments] = useState(null); // the organisation's UPI / GST settings
   const [form, setForm] = useState({
     title: '',
     category_id: '',
@@ -118,6 +120,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
 
   useEffect(() => {
     loadCategories();
+    eventsService.paymentSettings(orgId).then((res) => setPayments(res.data)).catch(() => {});
     if (!isEdit) return;
     (async () => {
       try {
@@ -140,6 +143,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
           registration_types: e.registration_types.map((t) => ({
             ...t, key: t.id, capacity: t.capacity ?? '', description: t.description || '',
             pass_category: t.pass_category || defaultCategory(t.kind), access_text: (t.access_areas || []).join(', '),
+            price: Number(t.price) > 0 ? String(t.price) : '',
           })),
         });
         setBanner(e.banner_url ? assetUrl(e.banner_url) : null);
@@ -204,6 +208,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
       ...t,
       access_areas: (accessText || '').split(',').map((a) => a.trim()).filter(Boolean),
       capacity: t.capacity === '' || t.capacity === null ? null : Number(t.capacity),
+      price: t.price === '' || t.price === null || t.price === undefined ? 0 : t.price,
       min_participants: Number(t.min_participants) || 1,
       max_participants_per_registration: Number(t.max_participants_per_registration) || 1,
     })),
@@ -254,6 +259,8 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
   }
 
   const typeErr = (i, key) => errors[`registration_types.${i}.${key}`];
+  const gstRate = payments?.gst_rate ?? 18;
+  const hasPaidTypes = form.registration_types.some((t) => Number(t.price) > 0);
   const removedErrors = Object.entries(errors).filter(([k, v]) => k.startsWith('registration_types.removed') && v);
 
   return (
@@ -401,6 +408,27 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
 
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
                   <div>
+                    <label className="ah-label" htmlFor={`t${i}-price`}>
+                      Price per person <span className="text-xs font-normal text-fg-subtle">before GST</span>
+                    </label>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true">₹</span>
+                      <input id={`t${i}-price`} type="number" min="0" step="0.01" inputMode="decimal" className="ah-input pl-7" value={t.price}
+                        placeholder="0 = free" onChange={(e) => setType(i, 'price', e.target.value)}
+                        aria-invalid={typeErr(i, 'price') ? 'true' : 'false'} />
+                    </div>
+                    <Err text={typeErr(i, 'price')} />
+                  </div>
+                  <p className="text-sm text-fg-muted md:self-center md:pt-5">
+                    {Number(t.price) > 0
+                      ? <>Attendees pay <strong className="text-fg">{fmtMoney(quote(t.price, 1, gstRate).total)}</strong> per person
+                        {gstRate > 0 ? ` (incl. ${gstRate}% GST)` : ''} by UPI, and get their QR pass once you confirm the payment.</>
+                      : 'Free: no payment step.'}
+                  </p>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+                  <div>
                     <label className="ah-label" htmlFor={`t${i}-cat`}>Pass category</label>
                     <select id={`t${i}-cat`} className="ah-input" value={t.pass_category} onChange={(e) => setType(i, 'pass_category', e.target.value)}
                       aria-invalid={typeErr(i, 'pass_category') ? 'true' : 'false'}>
@@ -437,6 +465,12 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
           })}
           {removedErrors.map(([k, v]) => <Err key={k} text={v} />)}
           <Err text={errors.registration_types} />
+          {hasPaidTypes && payments && !payments.ready && (
+            <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              <IndianRupee className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Paid types need your UPI ID before people can register. Set it under <strong>Events → Payments</strong>.</span>
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {Object.entries(KIND).map(([kind, meta]) => (
               <button key={kind} type="button" className="ah-btn ah-btn-md ah-btn-secondary"

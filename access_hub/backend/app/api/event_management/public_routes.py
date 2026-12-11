@@ -10,11 +10,12 @@ from ...extensions import db
 from ...models import Organization
 from ...models.event import Event
 from ...services import event_branding_service as branding_svc
+from ...services import event_payment_service as pay_svc
 from ...services import event_registration_service as reg_svc
 from ...services import event_service as svc
 from ...services.event_pass import render_passes, views_for_registrations
 from ...utils.event_helpers import rate_limit
-from ...utils.exceptions import NotFoundError, ValidationError
+from ...utils.exceptions import APIException, NotFoundError, ValidationError
 from .pass_files import flag, image_response, pass_format, pdf_name, pdf_response
 
 bp = Blueprint('event_management_public', __name__)
@@ -49,7 +50,9 @@ def discover_events():
 @bp.route('/events/<slug>', methods=['GET'])
 @rate_limit('public_events_read', 120, 60)
 def event_page(slug):
-    return _ok(svc.public_event_to_dict(svc.public_event_by_slug(slug)))
+    event = svc.public_event_by_slug(slug)
+    pay_svc.expire_unpaid(event.id)  # places left must not count unpaid holds that ran out
+    return _ok(svc.public_event_to_dict(event))
 
 
 @bp.route('/events/<slug>/registrations', methods=['POST'])
@@ -66,21 +69,34 @@ def register(slug):
     return _ok(data, 201, message='Registration received')
 
 
-@bp.route('/event-passes/<token>', methods=['GET'])
-@rate_limit('public_event_pass', 60, 60)
-def view_pass(token):
+def _pass_registration(token):
     registration = reg_svc.registration_by_token(token)
     if not svc.org_has_events_module(registration.event.organization):
         raise NotFoundError('Pass')
-    return _ok(reg_svc.pass_to_dict(registration))
+    if pay_svc.expire_unpaid(registration.event_id):
+        registration = reg_svc.registration_by_token(token)  # its own hold may just have run out
+    return registration
+
+
+@bp.route('/event-passes/<token>', methods=['GET'])
+@rate_limit('public_event_pass', 60, 60)
+def view_pass(token):
+    return _ok(reg_svc.pass_to_dict(_pass_registration(token)))
+
+
+@bp.route('/event-passes/<token>/payment', methods=['POST'])
+@rate_limit('public_event_pass_payment', 10, 600)
+def submit_payment(token):
+    """The attendee paid by UPI: their 12-digit UPI reference (UTR) goes to the organiser to check."""
+    registration = _pass_registration(token)
+    pay_svc.submit_reference(registration, _body().get('reference'))
+    return _ok(reg_svc.pass_to_dict(registration), message='Payment details sent to the organiser')
 
 
 @bp.route('/event-passes/<token>/cancel', methods=['POST'])
 @rate_limit('public_event_pass_cancel', 10, 600)
 def cancel_pass(token):
-    registration = reg_svc.registration_by_token(token)
-    if not svc.org_has_events_module(registration.event.organization):
-        raise NotFoundError('Pass')
+    registration = _pass_registration(token)
     reg_svc.attendee_cancel(registration)
     return _ok(reg_svc.pass_to_dict(registration), message='Your registration has been cancelled')
 
@@ -90,9 +106,9 @@ def cancel_pass(token):
 def pass_pdf(token):
     """The attendee's pass as a PDF. ?format=a4|ticket, ?inline=1 to preview,
     ?per_attendee=1 for one personal pass per person on a group registration."""
-    registration = reg_svc.registration_by_token(token)
-    if not svc.org_has_events_module(registration.event.organization):
-        raise NotFoundError('Pass')
+    registration = _pass_registration(token)
+    if reg_svc.awaiting_payment(registration):
+        raise APIException('Your pass can be downloaded once your payment is confirmed.', 409)
     fmt = pass_format()
     data = render_passes(views_for_registrations([registration], per_attendee=flag('per_attendee')), fmt=fmt)
     return pdf_response(data, pdf_name(f'pass-{registration.registration_number}', fmt))

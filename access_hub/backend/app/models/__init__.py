@@ -29,7 +29,7 @@ from .notification import Notification
 from .push_subscription import PushSubscription
 from .event import (
     EventCategory, Event, EventRegistrationType, EventRegistration,
-    EventParticipant, EventCheckin, EventBranding,
+    EventParticipant, EventCheckin, EventBranding, EventPaymentSettings,
 )
 from .access import AccessZone, AccessGrant, AccessWatchlist, visit_allowed_zones
 
@@ -68,6 +68,7 @@ __all__ = [
     "EventParticipant",
     "EventCheckin",
     "EventBranding",
+    "EventPaymentSettings",
     "AccessZone",
     "AccessGrant",
     "AccessWatchlist",

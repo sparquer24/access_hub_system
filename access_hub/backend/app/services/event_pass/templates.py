@@ -178,7 +178,9 @@ def qr_note(view):
     if view.sample:
         return 'Sample QR · not valid for entry'
     if not view.qr:
-        return 'QR issued once approved' if view.status == 'PENDING' else 'Not valid for entry'
+        if view.status == 'PENDING':
+            return 'QR issued once paid' if view.payment_pending else 'QR issued once approved'
+        return 'Not valid for entry'
     if view.is_personal:
         return 'Personal QR · admits 1 person'
     if view.is_group:
@@ -201,7 +203,7 @@ def qr_block(c, view, cx, top, box, *, qr_pad, number_size, show_status=False):
     else:
         kit.round_rect(c, x + qr_pad, top - box + qr_pad, inner, inner, box * 0.05, stroke=theme.INDIGO_200,
                        width=1, dash=(3, 3))
-        msg = ('Your QR code appears here once the organiser approves this registration.'
+        msg = (view.pending_qr_message
                if view.status == 'PENDING' else 'No QR code: this pass can’t be used for entry.')
         size = max(box * 0.052, 7)
         lines = kit.wrap(msg, FONTS['medium'], size, inner - 24, 4)
@@ -570,7 +572,7 @@ class TicketPassTemplate(PassTemplate):
             else:
                 kit.round_rect(c, x + 10, top - box + 10, inner, inner, box * 0.05, stroke=theme.INDIGO_200,
                                width=1, dash=(3, 3))
-                msg = ('Your QR code appears once the organiser approves this registration.'
+                msg = (view.pending_qr_message.replace(' here', '')
                        if view.status == 'PENDING' else 'No QR code: this pass can’t be used for entry.')
                 lines = kit.wrap(msg, FONTS['medium'], 7.6, inner - 20, 4)
                 y = top - box / 2 + len(lines) * 9.9 / 2 - 7.6

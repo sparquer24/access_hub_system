@@ -15,6 +15,7 @@ from ...middlewares.rbac_middleware import require_permission
 from ...models.event import ACTIVE_STATUSES, CONFIRMED, PENDING, EventRegistration
 from ...services import event_branding_service as branding_svc
 from ...services import event_checkin_service as checkin_svc
+from ...services import event_payment_service as pay_svc
 from ...services import event_registration_service as reg_svc
 from ...services import event_service as svc
 from ...services.event_pass import render_passes, sample_pass_view, views_for_registrations
@@ -77,6 +78,7 @@ def create_event(organization_id):
 @require_permission('events:manage')
 def get_event(organization_id, event_id):
     event = _event(organization_id, event_id)
+    pay_svc.expire_unpaid(event.id)
     return _ok(svc.event_to_dict(event, counts=svc.event_counts([event.id])))
 
 
@@ -148,6 +150,7 @@ def delete_category(organization_id, category_id):
 @require_permission('events:manage')
 def list_registrations(organization_id, event_id):
     event = _event(organization_id, event_id)
+    pay_svc.expire_unpaid(event.id)
     page, per_page = _int_arg('page', 1), _int_arg('per_page', 25)
     items, total = reg_svc.list_registrations(
         event,
@@ -156,6 +159,7 @@ def list_registrations(organization_id, event_id):
         search=request.args.get('search') or None,
         duplicate=request.args.get('duplicate') in ('1', 'true'),
         checkin=request.args.get('checkin') or None,
+        payment=request.args.get('payment') or None,
         page=page, per_page=per_page,
     )
     return _ok(items, pagination={'page': page, 'per_page': per_page, 'total': total})
@@ -201,7 +205,7 @@ def update_registration(organization_id, event_id, registration_id):
 
 @bp.route(
     '/<organization_id>/events/<event_id>/registrations/<registration_id>/'
-    '<any(approve, reject, cancel, "new-pass-link", "reissue-qr"):action>',
+    '<any(approve, reject, cancel, "new-pass-link", "reissue-qr", "verify-payment", "reject-payment"):action>',
     methods=['POST'],
 )
 @jwt_required()
@@ -209,9 +213,14 @@ def update_registration(organization_id, event_id, registration_id):
 def registration_action(organization_id, event_id, registration_id, action):
     event = _event(organization_id, event_id)
     registration = reg_svc.get_registration(event, registration_id)
-    reason = _body().get('reason')
+    body = _body()
+    reason = body.get('reason')
     token = None
-    if action == 'approve':
+    if action == 'verify-payment':
+        pay_svc.verify(registration, _user_id(), body.get('reference'))
+    elif action == 'reject-payment':
+        pay_svc.reject(registration, _user_id(), reason)
+    elif action == 'approve':
         reg_svc.approve(registration, _user_id())
     elif action == 'reject':
         reg_svc.reject(registration, _user_id(), reason)
@@ -225,6 +234,25 @@ def registration_action(organization_id, event_id, registration_id, action):
     if token:
         data['pass_token'] = token
     return _ok(data)
+
+
+# --- UPI payments ---------------------------------------------------------------
+
+@bp.route('/<organization_id>/event-payment-settings', methods=['GET'])
+@jwt_required()
+@require_permission('events:manage')
+def get_payment_settings(organization_id):
+    assert_org_access(organization_id)
+    return _ok(pay_svc.settings_to_dict(organization_id))
+
+
+@bp.route('/<organization_id>/event-payment-settings', methods=['PUT'])
+@jwt_required()
+@require_permission('events:manage')
+def update_payment_settings(organization_id):
+    assert_org_access(organization_id)
+    settings = pay_svc.update_settings(organization_id, _body())
+    return _ok(pay_svc.settings_to_dict(organization_id, settings), message='Payment settings saved')
 
 
 # --- Pass branding and PDFs ---------------------------------------------------
@@ -303,7 +331,9 @@ def event_pass_preview(organization_id, event_id):
 @jwt_required()
 @require_permission('events:manage')
 def event_summary(organization_id, event_id):
-    return _ok(checkin_svc.summary(_event(organization_id, event_id)))
+    event = _event(organization_id, event_id)
+    pay_svc.expire_unpaid(event.id)
+    return _ok(checkin_svc.summary(event))
 
 
 @bp.route('/<organization_id>/events/<event_id>/export', methods=['GET'])

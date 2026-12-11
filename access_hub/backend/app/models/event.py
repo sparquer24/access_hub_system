@@ -43,6 +43,17 @@ PASS_STAFF = 'STAFF'
 PASS_GROUP = 'GROUP'
 PASS_CATEGORIES = (PASS_GENERAL, PASS_VIP, PASS_SPEAKER, PASS_STAFF, PASS_GROUP)
 
+# Payment of a registration (paid types only). The registration stays PENDING,
+# with no QR, until the organiser confirms the money arrived.
+PAY_NONE = 'NONE'            # free type, nothing to pay
+PAY_DUE = 'DUE'              # waiting for the attendee to pay by UPI
+PAY_SUBMITTED = 'SUBMITTED'  # attendee sent their UPI reference; organiser to check it
+PAY_PAID = 'PAID'            # organiser confirmed the payment (UPI, or offline)
+PAY_WAIVED = 'WAIVED'        # organiser let them in free of charge
+PAYMENT_OPEN = (PAY_DUE, PAY_SUBMITTED)
+PAY_UPI = 'UPI'
+PAY_OFFLINE = 'OFFLINE'      # cash, bank transfer, cheque: recorded by the organiser
+
 
 class EventCategory(db.Model):
     """Organisation-defined event types (Conference, Workshop, ...)."""
@@ -113,6 +124,20 @@ class EventBranding(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class EventPaymentSettings(db.Model):
+    """Where the organisation's attendees pay: its own UPI ID (no payment
+    gateway), and the GST it adds on top of ticket prices."""
+    __tablename__ = 'event_payment_settings'
+
+    organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'), primary_key=True)
+    upi_id = db.Column(db.String(100), nullable=True)       # e.g. conference@okaxis; empty = payments off
+    payee_name = db.Column(db.String(100), nullable=True)   # name shown in the attendee's UPI app
+    gst_rate_bp = db.Column(db.Integer, nullable=False, default=1800, server_default='1800')  # basis points: 1800 = 18%
+    gstin = db.Column(db.String(15), nullable=True)
+    instructions = db.Column(db.Text, nullable=True)        # shown on the payment step (refund policy etc.)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class EventRegistrationType(db.Model):
     __tablename__ = 'event_registration_types'
 
@@ -129,6 +154,7 @@ class EventRegistrationType(db.Model):
     sort_order = db.Column(db.Integer, nullable=False, default=0)
     pass_category = db.Column(db.String(16), nullable=False, default=PASS_GENERAL, server_default=PASS_GENERAL)
     access_areas = db.Column(db.JSON, nullable=True)  # ['Main hall', 'VIP lounge', ...]
+    price = db.Column(db.Integer, nullable=False, default=0, server_default='0')  # per person, paise, before GST; 0 = free
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     event = db.relationship('Event', back_populates='registration_types')
@@ -162,6 +188,20 @@ class EventRegistration(db.Model):
     cancelled_at = db.Column(db.DateTime, nullable=True)
     cancelled_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     cancel_reason = db.Column(db.Text, nullable=True)
+
+    # Payment (paid types). Amounts are in paise and frozen when registering.
+    payment_status = db.Column(db.String(16), nullable=False, default=PAY_NONE, server_default=PAY_NONE, index=True)
+    fee_amount = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    tax_amount = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    tax_rate_bp = db.Column(db.Integer, nullable=False, default=0, server_default='0')  # 1800 = 18%
+    payment_method = db.Column(db.String(16), nullable=True)      # UPI | OFFLINE
+    payment_reference = db.Column(db.String(64), nullable=True, index=True)  # UPI UTR, or the organiser's receipt no.
+    payment_due_at = db.Column(db.DateTime, nullable=True)        # unpaid places are held until then
+    payment_submitted_at = db.Column(db.DateTime, nullable=True)
+    payment_verified_at = db.Column(db.DateTime, nullable=True)
+    payment_verified_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    payment_note = db.Column(db.Text, nullable=True)              # why the organiser couldn't find the payment
+
     created_by = db.Column(db.String(36), db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

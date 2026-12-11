@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { eventsService, apiMessage, eventPageUrl } from '../../services/eventsService';
 import EventRegistrations from './EventRegistrations';
-import { Badge, copyText, EVENT_STATE, fmtRange, KIND, saveBlob } from './eventUtils';
+import { Badge, copyText, EVENT_STATE, fmtMoney, fmtRange, KIND, saveBlob } from './eventUtils';
 
 const Stat = ({ label, value, hint, tone, className = '' }) => (
   <div className={`ah-card p-3.5 sm:p-4 ${className}`}>
@@ -92,6 +92,10 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
   const state = EVENT_STATE[event.state] || EVENT_STATE.draft;
   const live = event.status === 'PUBLISHED' && event.state !== 'ended';
   const t = summary?.totals || {};
+  const pay = summary?.payments;
+  const paidEvent = event.registration_types.some((type) => Number(type.price) > 0) || Boolean(pay?.paid || pay?.due || pay?.to_verify);
+  const awaitingPay = (pay?.due || 0) + (pay?.to_verify || 0);
+  const awaitingApproval = summary ? Math.max(summary.by_status.PENDING.registrations - awaitingPay, 0) : 0;
   const menuItems = [
     event.status === 'PUBLISHED' && { key: 'unpublish', label: 'Move back to draft' },
     event.status !== 'CANCELLED' && event.status !== 'DRAFT' && { key: 'cancel', label: 'Cancel event', danger: true },
@@ -186,12 +190,24 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <Stat label="Registrations" value={t.active_registrations} hint={`${summary.by_status.CANCELLED.registrations} cancelled`} />
-            <Stat label="People" value={t.participants} hint={t.pending_participants ? `${t.pending_participants} waiting for approval` : 'All confirmed'} />
+            <Stat label="People" value={t.participants}
+              hint={t.pending_participants ? `${t.pending_participants} waiting for ${paidEvent ? 'approval or payment' : 'approval'}` : 'All confirmed'} />
             <Stat label="Arrived" value={t.checked_in} hint={`${t.checked_in_today} today`} tone="text-green-700" />
             <Stat label="Not arrived yet" value={t.not_arrived} hint="Confirmed, never checked in" />
-            <Stat label="Waiting for approval" value={summary.by_status.PENDING.registrations}
-              tone={summary.by_status.PENDING.registrations ? 'text-amber-700' : 'text-fg'} hint="registrations" className="col-span-2 lg:col-span-1" />
+            <Stat label="Waiting for approval" value={awaitingApproval}
+              tone={awaitingApproval ? 'text-amber-700' : 'text-fg'} hint="registrations" className="col-span-2 lg:col-span-1" />
           </div>
+
+          {paidEvent && pay && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Stat label="Collected" value={fmtMoney(pay.collected)} tone="text-green-700"
+                hint={pay.gst_collected ? `incl. ${fmtMoney(pay.gst_collected)} GST` : 'confirmed payments'} />
+              <Stat label="Paid registrations" value={pay.paid} hint="payment confirmed" />
+              <Stat label="Payments to check" value={pay.to_verify} tone={pay.to_verify ? 'text-blue-700' : 'text-fg'}
+                hint="Registrations → Payment to check" />
+              <Stat label="Unpaid" value={pay.due} hint="places held for 24 hours" />
+            </div>
+          )}
 
           <div className="ah-card">
             <div className="ah-card-header"><h3 className="ah-section-title">Places by registration type</h3></div>

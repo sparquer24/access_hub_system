@@ -43,6 +43,43 @@ export const REG_STATUS = {
   CANCELLED: { label: 'Cancelled', short: 'Cancelled', className: 'bg-ink-100 text-fg-subtle ring-line' },
 };
 
+/** Payment of a registration (paid types). PENDING + DUE/SUBMITTED means "waiting for payment", not approval. */
+export const PAYMENT_STATUS = {
+  DUE: { label: 'Unpaid', className: 'bg-ink-100 text-fg-muted ring-line' },
+  SUBMITTED: { label: 'Payment to check', className: 'bg-blue-50 text-blue-700 ring-blue-200' },
+  PAID: { label: 'Paid', className: 'bg-green-50 text-green-700 ring-green-200' },
+  WAIVED: { label: 'Free of charge', className: 'bg-ink-100 text-fg-muted ring-line' },
+};
+
+export const awaitingPayment = (status, paymentStatus) =>
+  status === 'PENDING' && ['DUE', 'SUBMITTED'].includes(paymentStatus);
+
+/** REG_STATUS, but a pending registration that isn't paid yet says so. */
+export const regStatus = (status, paymentStatus) => (awaitingPayment(status, paymentStatus)
+  ? { label: 'Waiting for payment', short: 'Unpaid', className: 'bg-amber-50 text-amber-700 ring-amber-200' }
+  : REG_STATUS[status]);
+
+/** ₹1,180 or ₹1,180.50 (rupees in, Indian digit grouping out). */
+export const fmtMoney = (value) => {
+  const n = Number(value) || 0;
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency', currency: 'INR', minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2,
+  }).format(n);
+};
+
+/** Fee, GST and total in rupees for `count` people, rounded like the server (to the paisa, halves up). */
+export const quote = (price, count, gstRate) => {
+  const feePaise = Math.round((Number(price) || 0) * 100) * (count || 1);
+  const taxPaise = Math.round((feePaise * Math.round((Number(gstRate) || 0) * 100)) / 10000);
+  return { fee: feePaise / 100, tax: taxPaise / 100, total: (feePaise + taxPaise) / 100 };
+};
+
+/** "Free", or "₹1,000 + 18% GST" (per person). */
+export const priceLabel = (price, gstRate) => {
+  if (!(Number(price) > 0)) return 'Free';
+  return Number(gstRate) > 0 ? `${fmtMoney(price)} + ${gstRate}% GST` : fmtMoney(price);
+};
+
 export const KIND = {
   INDIVIDUAL: { label: 'Individual', hint: 'One person' },
   GROUP: { label: 'Group', hint: 'Several people, one group name' },

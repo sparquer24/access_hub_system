@@ -12,14 +12,15 @@ from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
 from ..models.event import (
-    ACTIVE_STATUSES, CANCELLED, CONFIRMED, EVENT_CANCELLED, PENDING, PUBLISHED, REJECTED,
-    Event, EventCheckin, EventParticipant, EventRegistration,
+    ACTIVE_STATUSES, CANCELLED, CONFIRMED, EVENT_CANCELLED, PAY_DUE, PAY_PAID, PAY_SUBMITTED, PAYMENT_OPEN, PENDING,
+    PUBLISHED, REJECTED, Event, EventCheckin, EventParticipant, EventRegistration,
 )
 from ..utils.event_helpers import (
     PERSON_QR_PREFIX, fmt_local, fmt_utc, is_qr_text, normalize_registration_number, parse_person_qr, parse_qr,
     to_local, utc_now,
 )
 from ..utils.exceptions import APIException, NotFoundError
+from . import event_payment_service as pay_svc
 from .event_service import CHECKIN_OPENS_BEFORE, checkin_window, event_state, type_usage
 
 STATUS_MESSAGES = {
@@ -27,6 +28,14 @@ STATUS_MESSAGES = {
     REJECTED: 'This registration was rejected.',
     CANCELLED: 'This registration was cancelled.',
 }
+UNPAID_MESSAGE = 'The payment for this registration hasn’t been confirmed yet. It can’t be checked in.'
+PAYMENT_LABELS = {'NONE': 'Free', 'DUE': 'Unpaid', 'SUBMITTED': 'To verify', 'PAID': 'Paid', 'WAIVED': 'Free of charge'}
+
+
+def status_message(registration):
+    if registration.status == PENDING and registration.payment_status in PAYMENT_OPEN:
+        return UNPAID_MESSAGE
+    return STATUS_MESSAGES.get(registration.status)
 
 
 def event_today(event):
@@ -168,7 +177,7 @@ def lookup(event, code):
             return _result(event, None, False, 'NOT_FOUND', f'No registration {number} for this event.')
 
     if registration.status != CONFIRMED:
-        return _result(event, registration, False, registration.status, STATUS_MESSAGES.get(registration.status))
+        return _result(event, registration, False, registration.status, status_message(registration))
     is_open, message = checkin_window(event)
     if not is_open:
         return _result(event, registration, False, 'WINDOW_CLOSED', message)
@@ -192,7 +201,7 @@ def check_in(event, registration_id, participant_ids, user_id):
     if registration is None:
         raise NotFoundError('Registration')
     if registration.status != CONFIRMED:
-        raise APIException(STATUS_MESSAGES.get(registration.status, 'This registration can’t be checked in.'), 409)
+        raise APIException(status_message(registration) or 'This registration can’t be checked in.', 409)
     is_open, message = checkin_window(event)
     if not is_open:
         raise APIException(message, 409)
@@ -281,6 +290,26 @@ def summary(event):
         k['registrations'] += u.get('registrations', 0)
         k['participants'] += u.get('reserved', 0)
 
+    payments = {'due': 0, 'to_verify': 0, 'paid': 0, 'collected': 0, 'gst_collected': 0}
+    for pay_status, count, fee, tax in (
+        db.session.query(
+            EventRegistration.payment_status, func.count(EventRegistration.id),
+            func.coalesce(func.sum(EventRegistration.fee_amount), 0), func.coalesce(func.sum(EventRegistration.tax_amount), 0),
+        )
+        .filter(EventRegistration.event_id == event.id, EventRegistration.status.in_(ACTIVE_STATUSES))
+        .group_by(EventRegistration.payment_status)
+    ):
+        if pay_status == PAY_DUE:
+            payments['due'] = count
+        elif pay_status == PAY_SUBMITTED:
+            payments['to_verify'] = count
+        elif pay_status == PAY_PAID:
+            payments['paid'] = count
+            payments['collected'] = int(fee) + int(tax)
+            payments['gst_collected'] = int(tax)
+    payments['collected'] = pay_svc.rupees(payments['collected'])
+    payments['gst_collected'] = pay_svc.rupees(payments['gst_collected'])
+
     checked_ever = int(
         db.session.query(func.count(func.distinct(EventCheckin.participant_id))).filter(EventCheckin.event_id == event.id).scalar() or 0
     )
@@ -302,6 +331,7 @@ def summary(event):
             'not_arrived': max(confirmed_people - checked_ever, 0),
         },
         'by_status': by_status,
+        'payments': payments,
         'by_kind': by_kind,
         'types': types,
         'days': days,
@@ -328,6 +358,7 @@ def export_rows(event, level='participants'):
             'Contact name': r.contact_name,
             'Contact phone': r.contact_phone or '',
             'Contact email': r.contact_email or '',
+            'Payment': PAYMENT_LABELS.get(r.payment_status or 'NONE', r.payment_status),
         }
         if level == 'registrations':
             checked = len({c.participant_id for p in r.participants for c in p.checkins})
@@ -339,6 +370,14 @@ def export_rows(event, level='participants'):
                 'Source': 'Organiser' if r.registration_source == 'ORGANIZER' else 'Public',
                 'Possible duplicate': 'Yes' if r.possible_duplicate else '',
                 'Over capacity': 'Yes' if r.over_capacity else '',
+                'Fee (INR)': pay_svc.rupees(r.fee_amount),
+                'GST (INR)': pay_svc.rupees(r.tax_amount),
+                'GST rate %': pay_svc.percent(r.tax_rate_bp or 0) if r.tax_amount else '',
+                'Total (INR)': pay_svc.rupees((r.fee_amount or 0) + (r.tax_amount or 0)),
+                'Payment method': {'UPI': 'UPI', 'OFFLINE': 'Offline'}.get(r.payment_method, ''),
+                'Payment reference': r.payment_reference or '',
+                'Payment confirmed at': fmt_local(r.payment_verified_at, tz).replace('T', ' ')
+                if r.payment_verified_at and r.payment_status == PAY_PAID else '',
             })
             continue
         for index, p in enumerate(r.participants, start=1):
