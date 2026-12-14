@@ -36,6 +36,7 @@ os.environ.setdefault('JWT_SECRET_KEY', 'test-secret-key')
 os.environ.setdefault('INTERNAL_SERVICE_KEY', 'test-service-key')
 # No background camera-health sweep against the throwaway test database
 os.environ['CAMERA_HEALTH_SWEEP_SECONDS'] = '0'
+os.environ['EVENT_PAYMENT_SYNC_SECONDS'] = '0'
 
 from app import create_app, db
 from app.models import User, Role, Organization, Department

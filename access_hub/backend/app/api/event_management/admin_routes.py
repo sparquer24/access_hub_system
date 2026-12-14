@@ -205,7 +205,8 @@ def update_registration(organization_id, event_id, registration_id):
 
 @bp.route(
     '/<organization_id>/events/<event_id>/registrations/<registration_id>/'
-    '<any(approve, reject, cancel, "new-pass-link", "reissue-qr", "verify-payment", "reject-payment"):action>',
+    '<any(approve, reject, cancel, "new-pass-link", "reissue-qr", "verify-payment", "reject-payment", '
+    '"sync-payment"):action>',
     methods=['POST'],
 )
 @jwt_required()
@@ -220,6 +221,11 @@ def registration_action(organization_id, event_id, registration_id, action):
         pay_svc.verify(registration, _user_id(), body.get('reference'))
     elif action == 'reject-payment':
         pay_svc.reject(registration, _user_id(), reason)
+    elif action == 'sync-payment':
+        # Backup: ask Razorpay now about every payment on this registration
+        if not (registration.gateway_order_id or registration.gateway_qr_id):
+            raise APIException('This registration has no online payment to check.', 409)
+        pay_svc.sync_gateway_order(registration, force=True)
     elif action == 'approve':
         reg_svc.approve(registration, _user_id())
     elif action == 'reject':
@@ -234,6 +240,17 @@ def registration_action(organization_id, event_id, registration_id, action):
     if token:
         data['pass_token'] = token
     return _ok(data)
+
+
+@bp.route('/<organization_id>/events/<event_id>/payments/sync', methods=['POST'])
+@jwt_required()
+@require_permission('events:manage')
+def sync_event_payments(organization_id, event_id):
+    """Backup: check every open (or just released) online payment of this event with Razorpay now."""
+    event = _event(organization_id, event_id)
+    result = pay_svc.sync_event_gateway_payments(event)
+    pay_svc.expire_unpaid(event.id)
+    return _ok(result, message=f"Checked {result['checked']} online payment(s), {result['settled']} newly confirmed")
 
 
 # --- UPI payments ---------------------------------------------------------------

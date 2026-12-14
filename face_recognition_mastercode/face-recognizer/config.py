@@ -213,11 +213,30 @@ FUSION_MIN_VOTES = int(os.getenv("FUSION_MIN_VOTES", 2))
 # false = one event per EVENT_COOLDOWN_SECONDS while the person stays in view.
 TRACK_EVENT_ONCE = os.getenv("TRACK_EVENT_ONCE", "true").lower() == "true"
 # A track follows a box: a stranger stepping into the spot another stranger just left continues
-# that stranger's track, which has already recorded its alert. A clear face of a decided-unknown
-# track whose embedding resembles the track's earlier faces less than this (cosine; two views of
-# one person typically score 0.4..0.8, two different people about 0..0.2) starts a new track,
-# with its own alert and snapshot. 0 = off.
+# that stranger's track, which has already recorded its alert, and in a crowd two people's boxes
+# swap easily. A clear face on a track not confirmed as anyone (a stranger's, or one still being
+# verified) whose embedding resembles the track's earlier faces less than this (cosine; two views
+# of one person typically score 0.4..0.8, two different people about 0..0.2) starts a new track,
+# with its own votes, alert and snapshot, unless it matched the person the earlier faces matched.
+# 0 = off.
 UNKNOWN_SWAP_SIMILARITY = float(os.getenv("UNKNOWN_SWAP_SIMILARITY", 0.2))
+# ── Crowds ───────────────────────────────────────────────────────────────────
+# A face whose centre is within CROWD_FACE_DISTANCE face widths of another face is crowded:
+# boxes swap between neighbours far more easily there, so its track skips re-checking the face
+# for at most CROWD_RECHECK_SECONDS (instead of RECOGNIZED_SKIP_SECONDS / UNKNOWN_RECHECK_SECONDS),
+# and someone who took a recognised person's place is found within a second. 0 = off.
+CROWD_FACE_DISTANCE = float(os.getenv("CROWD_FACE_DISTANCE", 2.0))
+CROWD_RECHECK_SECONDS = float(os.getenv("CROWD_RECHECK_SECONDS", 1.0))
+# Face work per frame (core/face_budget.py). Aligning, liveness-checking and embedding 20-30
+# faces on a CPU takes over a second per frame: the camera's newer frames are dropped meanwhile,
+# people move several face widths between the frames the tracker sees (and get mixed up), and
+# the live view lags. So each frame checks only as many faces as fit in FACE_BUDGET_MS at the
+# measured cost per face, never fewer than MIN_FACES_PER_FRAME; the others wait for the next
+# frame. Undecided faces go first (longest waiting first), re-checks of decided people after
+# them. A GPU fits far more faces into the same time. 0 = check every face of every frame.
+FACE_BUDGET_MS = float(os.getenv("FACE_BUDGET_MS", 250))
+MIN_FACES_PER_FRAME = int(os.getenv("MIN_FACES_PER_FRAME", 4))
+
 # Recognition counters and stage timings are logged ("[STATS]") this often. 0 = never.
 RECOGNITION_STATS_SECONDS = float(os.getenv("RECOGNITION_STATS_SECONDS", 60))
 

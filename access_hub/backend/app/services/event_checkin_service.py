@@ -339,6 +339,22 @@ def summary(event):
     }
 
 
+def _payment_export_columns(registration, tz):
+    """Payment columns shared across registration and participant exports."""
+    return {
+        'Fee (INR)': pay_svc.rupees(registration.fee_amount),
+        'GST (INR)': pay_svc.rupees(registration.tax_amount),
+        'GST rate %': pay_svc.percent(registration.tax_rate_bp or 0) if registration.tax_amount else '',
+        'Total (INR)': pay_svc.rupees((registration.fee_amount or 0) + (registration.tax_amount or 0)),
+        'Payment method': {'UPI': 'UPI', 'OFFLINE': 'Offline', 'RAZORPAY': 'Razorpay'}.get(registration.payment_method, ''),
+        'Payment reference': registration.payment_reference or '',
+        'Payment confirmed at': (
+            fmt_local(registration.payment_verified_at, tz).replace('T', ' ')
+            if registration.payment_verified_at and registration.payment_status == PAY_PAID else ''
+        ),
+    }
+
+
 def export_rows(event, level='participants'):
     tz = event.timezone
     registrations = (
@@ -360,6 +376,7 @@ def export_rows(event, level='participants'):
             'Contact email': r.contact_email or '',
             'Payment': PAYMENT_LABELS.get(r.payment_status or 'NONE', r.payment_status),
         }
+        payment_cols = _payment_export_columns(r, tz)
         if level == 'registrations':
             checked = len({c.participant_id for p in r.participants for c in p.checkins})
             rows.append({
@@ -370,14 +387,7 @@ def export_rows(event, level='participants'):
                 'Source': 'Organiser' if r.registration_source == 'ORGANIZER' else 'Public',
                 'Possible duplicate': 'Yes' if r.possible_duplicate else '',
                 'Over capacity': 'Yes' if r.over_capacity else '',
-                'Fee (INR)': pay_svc.rupees(r.fee_amount),
-                'GST (INR)': pay_svc.rupees(r.tax_amount),
-                'GST rate %': pay_svc.percent(r.tax_rate_bp or 0) if r.tax_amount else '',
-                'Total (INR)': pay_svc.rupees((r.fee_amount or 0) + (r.tax_amount or 0)),
-                'Payment method': {'UPI': 'UPI', 'OFFLINE': 'Offline'}.get(r.payment_method, ''),
-                'Payment reference': r.payment_reference or '',
-                'Payment confirmed at': fmt_local(r.payment_verified_at, tz).replace('T', ' ')
-                if r.payment_verified_at and r.payment_status == PAY_PAID else '',
+                **payment_cols,
             })
             continue
         for index, p in enumerate(r.participants, start=1):
@@ -399,5 +409,6 @@ def export_rows(event, level='participants'):
                 'Registered at': fmt_local(r.created_at, tz).replace('T', ' '),
                 'Source': 'Organiser' if r.registration_source == 'ORGANIZER' else 'Public',
                 'Possible duplicate': 'Yes' if r.possible_duplicate else '',
+                **payment_cols,
             })
     return rows

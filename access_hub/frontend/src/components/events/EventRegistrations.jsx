@@ -17,6 +17,12 @@ import { awaitingPayment, Badge, copyText, fmtMoney, fmtUtc, KIND, PAYMENT_STATU
 
 const PER_PAGE = 25;
 
+const formatPaymentRef = (r) => {
+  if (!r.payment_reference) return null;
+  const isUtr = r.payment_method === 'UPI' || /^\d{12}$/.test(r.payment_reference);
+  return `${isUtr ? 'UTR' : 'Ref'} ${r.payment_reference}`;
+};
+
 /** The pass as the attendee sees it: the server sends it with the registration
  * detail; the fallback builds it for an older backend. */
 const toPass = (reg, event) => reg.pass || ({
@@ -84,6 +90,124 @@ const submitWithPrompts = async (send, body, setErrors) => {
   }
 };
 
+const ACTION_MESSAGES = {
+  approve: 'Approved',
+  reject: 'Rejected',
+  cancel: 'Registration cancelled',
+  'new-pass-link': 'New pass link created',
+  'reissue-qr': 'New QR code issued',
+  'verify-payment': 'Payment confirmed: the QR pass is issued',
+  'reject-payment': 'Sent back: the attendee is asked to check their payment',
+  'sync-payment': 'Checked with Razorpay',
+};
+
+/** What became of one online (Razorpay) payment, for the organiser. */
+const GATEWAY_OUTCOME = {
+  SETTLED: { label: 'Paid this registration', className: 'bg-green-50 text-green-700 ring-green-200' },
+  PENDING: { label: 'In progress', className: 'bg-blue-50 text-blue-700 ring-blue-200' },
+  FAILED: { label: 'Failed', className: 'bg-red-50 text-red-700 ring-red-200' },
+  REFUNDED: { label: 'Refunded', className: 'bg-ink-100 text-fg-muted ring-line' },
+  REFUND_PENDING: { label: 'Refund started', className: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  REFUND_FAILED: { label: 'Refund failed: refund by hand', className: 'bg-red-50 text-red-700 ring-red-200' },
+};
+
+const GatewayPayments = ({ payments }) => (
+  <ul className="mt-2 space-y-2">
+    {payments.map((p) => {
+      const outcome = GATEWAY_OUTCOME[p.outcome] || { label: p.outcome, className: 'bg-ink-100 text-fg-muted ring-line' };
+      const error = [p.error_description, p.error_reason && `(${p.error_reason})`].filter(Boolean).join(' ');
+      return (
+        <li key={p.payment_id} className="rounded-lg bg-surface-muted px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-fg">
+              {fmtMoney(p.amount)}{p.method ? ` · ${p.method.toUpperCase()}` : ''}{p.status === 'authorized' ? ' · authorized, capturing' : ''}
+            </span>
+            <Badge className={outcome.className}>{outcome.label}</Badge>
+          </div>
+          <p className="mt-1 break-all font-mono text-fg-subtle">
+            {p.payment_id}{p.bank_reference ? ` · bank ref ${p.bank_reference}` : ''}
+          </p>
+          {p.note && <p className="mt-1 text-fg">{p.note}</p>}
+          {p.outcome === 'FAILED' && error && (
+            <p className="mt-1 text-red-700">
+              {error}{p.error_step ? ` · at ${p.error_step.replace(/_/g, ' ')}` : ''}{p.error_source ? ` · ${p.error_source}` : ''}
+              {p.error_code ? ` · ${p.error_code}` : ''}
+            </p>
+          )}
+          {p.refund_id && <p className="mt-1 text-fg-subtle">Refund {p.refund_id}{p.refund_status ? ` · ${p.refund_status}` : ''}</p>}
+          {p.refund_error && (
+            <p className="mt-1 text-red-700">
+              {p.refund_error} Refund it from your Razorpay dashboard (Payments, {p.payment_id}).
+            </p>
+          )}
+          <p className="mt-1 text-fg-subtle">{fmtUtc(p.created_at)}{p.source ? ` · reported by ${p.source.toLowerCase()}` : ''}</p>
+        </li>
+      );
+    })}
+  </ul>
+);
+
+const confirmModalConfig = (action, { paymentStatus, total, reference } = {}) => {
+  if (action === 'verify-payment' && paymentStatus === 'SUBMITTED') {
+    return {
+      title: `Confirm ${fmtMoney(total)} received?`,
+      text: `Check that your bank or UPI app shows ${fmtMoney(total)}${reference ? ` with UPI reference ${reference}` : ''}. The registration is confirmed and the attendee gets their QR pass.`,
+      ok: 'Payment received',
+    };
+  }
+  if (action === 'verify-payment') {
+    return {
+      title: 'Mark as paid?',
+      text: `Use this when they paid ${fmtMoney(total)} another way (cash, bank transfer) or paid by UPI without sending the reference. The attendee gets their QR pass.`,
+      ok: 'Mark as paid',
+      field: { key: 'reference', placeholder: 'UTR, receipt or transfer reference (optional)', max: 64 },
+    };
+  }
+  if (action === 'reject-payment') {
+    return {
+      title: 'Payment not found?',
+      danger: true,
+      ok: 'Ask them to check',
+      text: 'The attendee sees your note on their pass page and can send the reference again. Their place stays held for another 24 hours.',
+      field: { key: 'reason', placeholder: 'Note for the attendee, e.g. no payment with this UTR' },
+    };
+  }
+  return null;
+};
+
+const runConfirmableAction = ({ orgId, eventId, registrationId, action, confirm, payload = {}, onDone }) => {
+  const run = async (extra = {}) => {
+    try {
+      const data = (await eventsService.registrationAction(orgId, eventId, registrationId, action, { ...payload, ...extra })).data;
+      onDone?.(data);
+      const msg = action === 'verify-payment' && data?.status === 'PENDING'
+        ? 'Payment confirmed: waiting for approval to issue QR pass'
+        : ACTION_MESSAGES[action];
+      message.success(msg);
+    } catch (e) {
+      message.error(apiMessage(e, 'That didn’t work'));
+    }
+  };
+  if (!confirm) return run();
+  let value = '';
+  const field = confirm.field || (confirm.reason ? { key: 'reason', placeholder: 'Reason (optional)', max: 500 } : null);
+  Modal.confirm({
+    title: confirm.title,
+    content: (
+      <div className="space-y-3">
+        <p>{confirm.text}</p>
+        {field && (
+          <input className="ah-input" placeholder={field.placeholder} onChange={(e) => { value = e.target.value; }} maxLength={field.max || 500} />
+        )}
+      </div>
+    ),
+    okText: confirm.ok,
+    okButtonProps: { danger: confirm.danger },
+    onOk: () => run(field ? { [field.key]: value } : {}),
+  });
+  return undefined;
+};
+
 const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }) => {
   const [reg, setReg] = useState(null);
   const [token, setToken] = useState(null);
@@ -102,39 +226,20 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
 
   useEffect(() => { setReg(null); setToken(null); setEditing(false); load(); }, [load]);
 
-  const act = async (action, confirm, payload = {}) => {
-    const run = async (extra = {}) => {
-      try {
-        const data = (await eventsService.registrationAction(orgId, event.id, registrationId, action, { ...payload, ...extra })).data;
+  const act = (action, confirm, payload = {}) =>
+    runConfirmableAction({
+      orgId,
+      eventId: event.id,
+      registrationId,
+      action,
+      confirm,
+      payload,
+      onDone: (data) => {
         setReg(data);
         if (data.pass_token) setToken(data.pass_token);
         onChanged();
-        message.success({ approve: 'Approved', reject: 'Rejected', cancel: 'Registration cancelled',
-          'new-pass-link': 'New pass link created', 'reissue-qr': 'New QR code issued',
-          'verify-payment': 'Payment confirmed: the QR pass is issued',
-          'reject-payment': 'Sent back: the attendee is asked to check their payment' }[action]);
-      } catch (e) {
-        message.error(apiMessage(e, 'That didn’t work'));
-      }
-    };
-    if (!confirm) return run();
-    let value = '';
-    const field = confirm.field || (confirm.reason ? { key: 'reason', placeholder: 'Reason (optional)', max: 500 } : null);
-    Modal.confirm({
-      title: confirm.title,
-      content: (
-        <div className="space-y-3">
-          <p>{confirm.text}</p>
-          {field && (
-            <input className="ah-input" placeholder={field.placeholder} onChange={(e) => { value = e.target.value; }} maxLength={field.max || 500} />
-          )}
-        </div>
-      ),
-      okText: confirm.ok,
-      okButtonProps: { danger: confirm.danger },
-      onOk: () => run(field ? { [field.key]: value } : {}),
+      },
     });
-  };
 
   const saveEdit = async (body) => {
     setSaving(true);
@@ -153,8 +258,10 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
   const pay = reg?.payment;
   const unpaid = reg && awaitingPayment(reg.status, reg.payment_status);
   const cancelText = pay?.status === 'PAID'
-    ? `Their places are freed and the QR code stops working. If you refund the ${fmtMoney(pay.total)}, do it yourself from your UPI or bank app.`
+    ? `Their places are freed and the QR code stops working. If you refund the ${fmtMoney(pay.total)}, do it yourself from ${
+      pay.method === 'RAZORPAY' ? 'your Razorpay dashboard' : 'your UPI or bank app'}.`
     : 'Their places are freed and the QR code stops working.';
+  const hasGateway = Boolean(pay && (pay.gateway_order_id || pay.gateway_qr_id));
 
   return (
     <Drawer open onClose={onClose} width={Math.min(480, window.innerWidth)} title={reg ? `Registration ${reg.registration_number}` : 'Registration'}>
@@ -200,25 +307,24 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
             {unpaid && pay?.status === 'SUBMITTED' && (
               <>
                 <button type="button" className="ah-btn ah-btn-md ah-btn-primary"
-                  onClick={() => act('verify-payment', { title: `Confirm ${fmtMoney(pay.total)} received?`,
-                    text: `Check that your bank or UPI app shows ${fmtMoney(pay.total)} with UPI reference ${pay.reference}. The registration is confirmed and the attendee gets their QR pass.`,
-                    ok: 'Payment received' })}>
+                  onClick={() => act('verify-payment', confirmModalConfig('verify-payment', { paymentStatus: pay.status, total: pay.total, reference: pay.reference }))}>
                   <Check className="h-4 w-4" aria-hidden="true" /> Payment received
                 </button>
                 <button type="button" className="ah-btn ah-btn-md ah-btn-secondary"
-                  onClick={() => act('reject-payment', { title: 'Payment not found?', danger: true, ok: 'Ask them to check',
-                    text: 'The attendee sees your note on their pass page and can send the reference again. Their place stays held for another 24 hours.',
-                    field: { key: 'reason', placeholder: 'Note for the attendee, e.g. no payment with this UTR' } })}>
+                  onClick={() => act('reject-payment', confirmModalConfig('reject-payment'))}>
                   <X className="h-4 w-4" aria-hidden="true" /> Can’t find it
                 </button>
               </>
             )}
             {unpaid && pay?.status === 'DUE' && (
               <button type="button" className="ah-btn ah-btn-md ah-btn-secondary"
-                onClick={() => act('verify-payment', { title: 'Mark as paid?',
-                  text: `Use this when they paid ${fmtMoney(pay.total)} another way (cash, bank transfer) or paid by UPI without sending the reference. The attendee gets their QR pass.`,
-                  ok: 'Mark as paid', field: { key: 'reference', placeholder: 'UTR, receipt or transfer reference (optional)', max: 64 } })}>
+                onClick={() => act('verify-payment', confirmModalConfig('verify-payment', { paymentStatus: pay.status, total: pay.total }))}>
                 <IndianRupee className="h-4 w-4" aria-hidden="true" /> Mark as paid
+              </button>
+            )}
+            {hasGateway && (
+              <button type="button" className="ah-btn ah-btn-md ah-btn-secondary" onClick={() => act('sync-payment')}>
+                <RefreshCw className="h-4 w-4" aria-hidden="true" /> Check with Razorpay
               </button>
             )}
             {reg.status === 'PENDING' && !unpaid && (
@@ -258,7 +364,9 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
                 </p>
                 <dl className="mt-2 space-y-0.5">
                   {pay.reference && (
-                    <div><dt className="inline text-fg-subtle">{pay.method === 'UPI' || pay.status === 'SUBMITTED' ? 'UPI reference (UTR): ' : 'Reference: '}</dt>
+                    <div><dt className="inline text-fg-subtle">{pay.method === 'RAZORPAY'
+                      ? 'Razorpay payment: '
+                      : pay.method === 'UPI' || pay.status === 'SUBMITTED' ? 'UPI reference (UTR): ' : 'Reference: '}</dt>
                       <dd className="inline font-mono font-semibold text-fg">{pay.reference}</dd></div>
                   )}
                   {pay.submitted_at && pay.status === 'SUBMITTED' && <div><dt className="inline text-fg-subtle">Sent: </dt><dd className="inline text-fg">{fmtUtc(pay.submitted_at)}</dd></div>}
@@ -268,6 +376,12 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
                   )}
                   {pay.note && pay.status === 'DUE' && <div><dt className="inline text-fg-subtle">Your note: </dt><dd className="inline text-fg">{pay.note}</dd></div>}
                 </dl>
+                {pay.gateway_payments?.length > 0 && (
+                  <div className="mt-3 border-t border-line pt-2">
+                    <p className="text-xs font-semibold text-fg-muted">Online payments ({pay.gateway_payments.length})</p>
+                    <GatewayPayments payments={pay.gateway_payments} />
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -334,16 +448,26 @@ const RegistrationDrawer = ({ orgId, event, registrationId, onClose, onChanged }
   );
 };
 
-const EventRegistrations = ({ orgId, event, onChanged }) => {
+const EventRegistrations = ({ orgId, event, paymentFilterPreset, onChanged }) => {
   const [rows, setRows] = useState(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState({ status: 'ACTIVE', type_id: '', checkin: '', payment: '', duplicate: false, search: '' });
+  const [filters, setFilters] = useState({
+    status: 'ACTIVE', type_id: '', checkin: '', payment: paymentFilterPreset?.value || '', duplicate: false, search: '',
+  });
   const [openId, setOpenId] = useState(null);
   const [adding, setAdding] = useState(false);
   const [addErrors, setAddErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [created, setCreated] = useState(null);
+  const [checkingPayments, setCheckingPayments] = useState(false);
+
+  useEffect(() => {
+    if (paymentFilterPreset?.value !== undefined) {
+      setPage(1);
+      setFilters((f) => ({ ...f, payment: paymentFilterPreset.value }));
+    }
+  }, [paymentFilterPreset]);
 
   const load = useCallback(async () => {
     try {
@@ -371,6 +495,22 @@ const EventRegistrations = ({ orgId, event, onChanged }) => {
 
   const setFilter = (key, value) => { setPage(1); setFilters((f) => ({ ...f, [key]: value })); };
   const refresh = () => { load(); onChanged(); };
+
+  const quickPayAction = (e, r, action) => {
+    e.stopPropagation();
+    runConfirmableAction({
+      orgId,
+      eventId: event.id,
+      registrationId: r.id,
+      action,
+      confirm: confirmModalConfig(action, {
+        paymentStatus: r.payment_status,
+        total: r.amount_total,
+        reference: r.payment_reference,
+      }),
+      onDone: refresh,
+    });
+  };
 
   const add = async (body) => {
     setSaving(true);
@@ -404,16 +544,38 @@ const EventRegistrations = ({ orgId, event, onChanged }) => {
     ],
   };
   const pages = Math.max(1, Math.ceil(total / PER_PAGE));
+  const usesGateway = event.payment?.provider === 'RAZORPAY';
+
+  const checkOnlinePayments = async () => {
+    setCheckingPayments(true);
+    try {
+      const res = await eventsService.syncEventPayments(orgId, event.id);
+      message.success(res.message || 'Online payments checked');
+      load();
+      onChanged?.();
+    } catch (e) {
+      message.error(apiMessage(e, 'Could not check online payments'));
+    } finally {
+      setCheckingPayments(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
-          <input className="ah-input pl-9" placeholder="Name, company, phone, number…" value={filters.search}
+          <input className="ah-input pl-9" placeholder="Search name, email, phone, reg # or UTR" value={filters.search}
             onChange={(e) => setFilter('search', e.target.value)} aria-label="Search registrations" />
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          {usesGateway && (
+            <button type="button" className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto" onClick={checkOnlinePayments}
+              disabled={checkingPayments} title="Ask Razorpay now about every open online payment of this event">
+              <RefreshCw className={`h-4 w-4 ${checkingPayments ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {checkingPayments ? 'Checking…' : 'Check online payments'}
+            </button>
+          )}
           <Dropdown menu={printMenu} trigger={['click']} disabled={Boolean(printing)}>
             <button type="button" className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto">
               <Printer className="h-4 w-4" aria-hidden="true" /> {printing ? 'Preparing…' : 'Print passes'}
@@ -472,27 +634,55 @@ const EventRegistrations = ({ orgId, event, onChanged }) => {
         {rows?.map((r) => {
           const s = regStatus(r.status, r.payment_status);
           const p = PAYMENT_STATUS[r.payment_status];
+          const rowAwaitingPay = awaitingPayment(r.status, r.payment_status);
           return (
-            <button key={r.id} type="button" onClick={() => setOpenId(r.id)}
-              className="ah-card ah-card-hover block w-full p-3.5 text-left">
+            <div
+              key={r.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => setOpenId(r.id)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenId(r.id); } }}
+              className="ah-card ah-card-hover block w-full cursor-pointer p-3.5 text-left"
+            >
               <div className="flex items-start justify-between gap-2">
                 <span className="font-mono text-xs font-semibold text-fg-muted">{r.registration_number}</span>
                 <Badge className={s.className}>{s.short}</Badge>
               </div>
               <p className="mt-1.5 font-semibold text-fg">{r.company_name || r.contact_name}</p>
               {r.company_name && <p className="text-xs text-fg-subtle">{r.contact_name}</p>}
-              {(r.possible_duplicate || r.over_capacity || p) && (
+              {(r.possible_duplicate || r.over_capacity || p || r.payment_reference) && (
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {p && <Badge className={p.className}>{p.label}{r.amount_total ? ` · ${fmtMoney(r.amount_total)}` : ''}</Badge>}
+                  {p && <Badge className={p.className}>{p.label}{r.amount_total > 0 ? ` · ${fmtMoney(r.amount_total)}` : ''}</Badge>}
+                  {r.payment_reference && <Badge className="bg-surface-muted font-mono text-fg ring-line">{formatPaymentRef(r)}</Badge>}
                   {r.possible_duplicate && <Badge className="bg-amber-50 text-amber-700 ring-amber-200">Possible duplicate</Badge>}
                   {r.over_capacity && <Badge className="bg-amber-50 text-amber-700 ring-amber-200">Over limit</Badge>}
+                </div>
+              )}
+              {rowAwaitingPay && (
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={`ah-btn ah-btn-sm ${r.payment_status === 'SUBMITTED' ? 'ah-btn-primary' : 'ah-btn-secondary'}`}
+                    onClick={(e) => quickPayAction(e, r, 'verify-payment')}
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" /> Confirm
+                  </button>
+                  {r.payment_status === 'SUBMITTED' && (
+                    <button
+                      type="button"
+                      className="ah-btn ah-btn-sm ah-btn-secondary"
+                      onClick={(e) => quickPayAction(e, r, 'reject-payment')}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" /> Not found
+                    </button>
+                  )}
                 </div>
               )}
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-line pt-2 text-xs text-fg-muted">
                 <span>{r.registration_type} · <strong className="tabular text-fg">{r.checked_in_count}/{r.participant_count}</strong> arrived</span>
                 <span className="text-fg-subtle">{fmtUtc(r.created_at)}</span>
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -539,8 +729,33 @@ const EventRegistrations = ({ orgId, event, onChanged }) => {
                   <td className="px-3 py-2.5"><Badge className={s.className}>{s.short}</Badge></td>
                   {hasPaidTypes && (
                     <td className="px-3 py-2.5">
-                      {p ? <Badge className={p.className}>{p.label}</Badge> : <span className="text-fg-subtle">Free</span>}
-                      {r.amount_total > 0 && <span className="ml-1.5 tabular text-xs text-fg-muted">{fmtMoney(r.amount_total)}</span>}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {p ? <Badge className={p.className}>{p.label}</Badge> : <span className="text-fg-subtle">Free</span>}
+                        {r.amount_total > 0 && <span className="tabular text-xs font-medium text-fg">{fmtMoney(r.amount_total)}</span>}
+                      </div>
+                      {r.payment_reference && (
+                        <p className="mt-0.5 font-mono text-xs text-fg-muted">{formatPaymentRef(r)}</p>
+                      )}
+                      {awaitingPayment(r.status, r.payment_status) && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            className={`ah-btn h-7 px-2.5 text-xs ${r.payment_status === 'SUBMITTED' ? 'ah-btn-primary' : 'ah-btn-secondary'}`}
+                            onClick={(e) => quickPayAction(e, r, 'verify-payment')}
+                          >
+                            Confirm
+                          </button>
+                          {r.payment_status === 'SUBMITTED' && (
+                            <button
+                              type="button"
+                              className="ah-btn ah-btn-secondary h-7 px-2.5 text-xs"
+                              onClick={(e) => quickPayAction(e, r, 'reject-payment')}
+                            >
+                              Not found
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   )}
                   <td className="px-3 py-2.5 text-fg-muted">{fmtUtc(r.created_at)}</td>
@@ -577,7 +792,11 @@ const EventRegistrations = ({ orgId, event, onChanged }) => {
           <div className="space-y-3">
             <p className="text-sm text-fg-muted">
               {awaitingPayment(created.status, created.payment?.status)
-                ? `Send the attendee this link: they pay ${fmtMoney(created.payment.total)} by UPI there, and you confirm the payment here. Their QR pass is issued then.`
+                ? (
+                  created.payment?.provider === 'RAZORPAY'
+                    ? `Send the attendee this link: they pay ${fmtMoney(created.payment.total)} online there, and their QR pass is issued automatically once payment succeeds.`
+                    : `Send the attendee this link: they pay ${fmtMoney(created.payment.total)} by UPI there, and you confirm the payment here. Their QR pass is issued then.`
+                )
                 : 'Give the attendee their pass: download it, or copy the link and send it to them.'}
             </p>
             <div className="flex items-center gap-2 rounded-xl bg-surface-muted px-3 py-2">

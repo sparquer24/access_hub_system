@@ -5,23 +5,34 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Dropdown, Modal, message } from 'antd';
 import {
-  ArrowLeft, CalendarDays, Copy, Download, ExternalLink, MapPin, MoreHorizontal, Pencil, Rocket, ScanLine, Users,
+  ArrowLeft, CalendarDays, Copy, Download, ExternalLink, IndianRupee, MapPin, MoreHorizontal, Pencil, Rocket, ScanLine, Users,
 } from 'lucide-react';
-import { eventsService, apiMessage, eventPageUrl } from '../../services/eventsService';
+import { eventsService, apiMessage, apiFieldErrors, eventPageUrl } from '../../services/eventsService';
 import EventRegistrations from './EventRegistrations';
+import EventPaymentsDrawer from './EventPaymentsDrawer';
 import { Badge, copyText, EVENT_STATE, fmtMoney, fmtRange, KIND, saveBlob } from './eventUtils';
 
-const Stat = ({ label, value, hint, tone, className = '' }) => (
-  <div className={`ah-card p-3.5 sm:p-4 ${className}`}>
-    <p className="ah-kpi-label">{label}</p>
-    <p className={`mt-1 font-display text-xl font-bold tabular sm:text-2xl ${tone || 'text-fg'}`}>{value}</p>
-    {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
-  </div>
-);
+const Stat = ({ label, value, hint, tone, className = '', onClick }) => {
+  const Tag = onClick ? 'button' : 'div';
+  return (
+    <Tag
+      type={onClick ? 'button' : undefined}
+      onClick={onClick}
+      className={`ah-card p-3.5 text-left sm:p-4 ${onClick ? 'ah-card-hover w-full cursor-pointer' : ''} ${className}`}
+    >
+      <p className="ah-kpi-label">{label}</p>
+      <p className={`mt-1 font-display text-xl font-bold tabular sm:text-2xl ${tone || 'text-fg'}`}>{value}</p>
+      {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
+    </Tag>
+  );
+};
 
 const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdit, onCheckIn }) => {
   const [event, setEvent] = useState(null);
   const [summary, setSummary] = useState(null);
+  const [payments, setPayments] = useState(null);
+  const [paymentsOpen, setPaymentsOpen] = useState(false);
+  const [paymentFilterPreset, setPaymentFilterPreset] = useState(null);
   const [exporting, setExporting] = useState('');
 
   const load = useCallback(async () => {
@@ -29,6 +40,7 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
       const [e, s] = await Promise.all([eventsService.get(orgId, eventId), eventsService.summary(orgId, eventId)]);
       setEvent({ ...e.data, organization_name: organization?.name });
       setSummary(s.data);
+      eventsService.paymentSettings(orgId).then((res) => setPayments(res.data)).catch(() => {});
     } catch (err) {
       message.error(apiMessage(err, 'Could not load the event'));
       onBack();
@@ -43,7 +55,10 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
       message.success({ publish: 'Event published: registration is open', unpublish: 'Moved back to draft', cancel: 'Event cancelled' }[action]);
       load();
     } catch (err) {
-      message.error(apiMessage(err, 'That didn’t work'));
+      // This page has no form to highlight fields on: show the reason itself (e.g. paid types
+      // without UPI details) instead of "Please fix the highlighted fields"
+      const reasons = Object.values(apiFieldErrors(err)).filter((v) => typeof v === 'string' && v);
+      message.error(reasons.length ? reasons.join(' ') : apiMessage(err, 'That didn’t work'), reasons.length ? 8 : 3);
     }
   };
 
@@ -94,6 +109,7 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
   const t = summary?.totals || {};
   const pay = summary?.payments;
   const paidEvent = event.registration_types.some((type) => Number(type.price) > 0) || Boolean(pay?.paid || pay?.due || pay?.to_verify);
+  const hasActivePaidTypes = event.registration_types.some((type) => type.is_active && Number(type.price) > 0);
   const awaitingPay = (pay?.due || 0) + (pay?.to_verify || 0);
   const awaitingApproval = summary ? Math.max(summary.by_status.PENDING.registrations - awaitingPay, 0) : 0;
   const menuItems = [
@@ -126,6 +142,11 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
             {event.status !== 'CANCELLED' && (
               <button type="button" className="ah-btn ah-btn-md ah-btn-secondary" onClick={onEdit}>
                 <Pencil className="h-4 w-4" aria-hidden="true" /> Edit
+              </button>
+            )}
+            {paidEvent && (
+              <button type="button" className="ah-btn ah-btn-md ah-btn-secondary" onClick={() => setPaymentsOpen(true)}>
+                <IndianRupee className="h-4 w-4" aria-hidden="true" /> {payments?.ready ? (payments?.payment_provider === 'RAZORPAY' ? 'Payment settings' : 'UPI settings') : 'Set up payments'}
               </button>
             )}
             {event.status === 'DRAFT' && (
@@ -173,6 +194,17 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
           </div>
         </div>
       )}
+      {hasActivePaidTypes && payments && !payments.ready && (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <p className="flex items-start gap-2">
+            <IndianRupee className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>This event has paid registration types, but payments are not configured yet.</span>
+          </p>
+          <button type="button" onClick={() => setPaymentsOpen(true)} className="ah-btn ah-btn-sm ah-btn-secondary shrink-0 self-start sm:self-auto">
+            <IndianRupee className="h-4 w-4" aria-hidden="true" /> Set up payments
+          </button>
+        </div>
+      )}
       {event.status === 'DRAFT' && (
         <p className="ah-callout text-sm">This event is a draft. Publish it to open registration and get its link.</p>
       )}
@@ -203,8 +235,16 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
               <Stat label="Collected" value={fmtMoney(pay.collected)} tone="text-green-700"
                 hint={pay.gst_collected ? `incl. ${fmtMoney(pay.gst_collected)} GST` : 'confirmed payments'} />
               <Stat label="Paid registrations" value={pay.paid} hint="payment confirmed" />
-              <Stat label="Payments to check" value={pay.to_verify} tone={pay.to_verify ? 'text-blue-700' : 'text-fg'}
-                hint="Registrations → Payment to check" />
+              <Stat
+                label="Payments to check"
+                value={pay.to_verify}
+                tone={pay.to_verify ? 'text-blue-700' : 'text-fg'}
+                hint="Registrations → Payment to check"
+                onClick={() => {
+                  setPaymentFilterPreset({ value: 'to_verify', id: Date.now() });
+                  onView('registrations');
+                }}
+              />
               <Stat label="Unpaid" value={pay.due} hint="places held for 24 hours" />
             </div>
           )}
@@ -276,7 +316,23 @@ const EventDetail = ({ orgId, organization, eventId, view, onView, onBack, onEdi
         </div>
       )}
 
-      {view === 'registrations' && <EventRegistrations orgId={orgId} event={event} onChanged={load} />}
+      {view === 'registrations' && (
+        <EventRegistrations
+          orgId={orgId}
+          event={event}
+          paymentFilterPreset={paymentFilterPreset}
+          onChanged={load}
+        />
+      )}
+      <EventPaymentsDrawer
+        orgId={orgId}
+        open={paymentsOpen}
+        onClose={() => setPaymentsOpen(false)}
+        onSaved={(updated) => {
+          setPayments(updated);
+          load();
+        }}
+      />
     </div>
   );
 };

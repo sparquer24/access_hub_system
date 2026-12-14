@@ -6,14 +6,14 @@
  * ticket); `pdf(format, { perAttendee })` returns that download. There is no
  * email or SMS, so download and the pass link are how a pass reaches people.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { QRCode, message } from 'antd';
 import {
   CalendarDays, Check, Clock, Copy, Download, Eye, KeyRound, MapPin, ShieldCheck, Ticket, User, Users,
 } from 'lucide-react';
 import { BrandMark } from '../brand/BrandMark';
 import { assetUrl } from '../../services/eventsService';
-import { awaitingPayment, copyText, fmtDate, fmtTime } from './eventUtils';
+import { awaitingPayment, copyText, fmtDate, fmtTime, saveBlob } from './eventUtils';
 import { categoryOf, initials, PASS, PASS_STATUS, readableOn } from './passDesign';
 import PassPreviewModal, { usePassDownload } from './PassPreviewModal';
 
@@ -49,10 +49,13 @@ const Arches = () => (
   </svg>
 );
 
-const PassCard = ({ pass, link, compact = false, pdf }) => {
+const PassCard = ({ pass, link, compact = false, pdf, autoDownload = false }) => {
   const [copied, setCopied] = useState(false);
   const [preview, setPreview] = useState(false);
   const { busy, download } = usePassDownload();
+  const pdfRef = useRef(pdf);
+  pdfRef.current = pdf;
+  const autoTriggeredRef = useRef(false);
 
   const event = pass.event || {};
   const brand = pass.branding || {};
@@ -73,6 +76,26 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
     : pass.participants?.[0] || pass.contact_name;
   const qrSize = compact ? 172 : 188;
   const fileBase = `pass-${pass.registration_number}`;
+
+  useEffect(() => {
+    if (!autoDownload || pass.status !== 'CONFIRMED' || !canDownload || !pass.registration_number) return;
+    if (autoTriggeredRef.current) return;
+    const key = `ah_pass_downloaded_${pass.registration_number}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+    autoTriggeredRef.current = true;
+    Promise.resolve(pdfRef.current('a4'))
+      .then((res) => {
+        if (res) saveBlob(res, `${fileBase}.pdf`);
+      })
+      .catch(() => {
+        // Fail silently; manual download buttons remain on screen
+      });
+  }, [autoDownload, pass.status, pass.registration_number, canDownload, fileBase]);
 
   const copy = async () => {
     if (await copyText(link)) {

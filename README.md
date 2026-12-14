@@ -69,7 +69,7 @@ LAN). `/api/internal/*` is never served publicly, except `/api/internal/lpr/even
 | 443 | HTTPS: React app, plus `/api`, `/socket.io`, `/uploads` proxied to the backend |
 | 3000 | Same as 443 over plain HTTP (LAN, dev tunnels) |
 
-Postgres (5432), Redis (6379), RabbitMQ (5672 / 15672), Qdrant (6333), qdrant-api (8000)
+Postgres (5432, or `POSTGRES_HOST_PORT`), Redis (6379), RabbitMQ (5672 / 15672), Qdrant (6333), qdrant-api (8000)
 and the backend (5001) are published only on `BIND_ADDRESS`, which defaults to `127.0.0.1`.
 Set `BIND_ADDRESS=0.0.0.0` only if another machine must reach them directly.
 

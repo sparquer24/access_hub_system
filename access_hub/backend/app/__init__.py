@@ -566,6 +566,10 @@ def create_app():
     from .services.camera_health_service import start_camera_health_monitor
     start_camera_health_monitor(app)
 
+    # Backup check of online event payments with Razorpay (off with EVENT_PAYMENT_SYNC_SECONDS=0)
+    from .services.event_payment_reconciler import start_event_payment_reconciler
+    start_event_payment_reconciler(app)
+
     return app
 
 

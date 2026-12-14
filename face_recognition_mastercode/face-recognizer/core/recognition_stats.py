@@ -23,6 +23,7 @@ import time
 from typing import Dict
 
 _COUNTERS = ("frames", "faces", "skip_confirmed", "skip_unknown", "skip_unjudgeable", "aligned", "embedded",
+             "crowded", "deferred", "body_blocked",
              "searched", "fused", "fused_hits", "confirmed", "by_fusion", "events", "dup_blocked",
              "stranger_swaps")
 _TIMERS = ("align", "liveness", "embed", "search", "frame")
@@ -98,8 +99,10 @@ class RecognitionStats:
         self.logger.info(
             "[STATS] %.0fs: frames=%d faces=%d checked=%s skipped(confirmed=%d unknown=%d unjudgeable=%d) "
             "aligned=%d embedded=%d searched=%d fused=%d/%d confirmed=%d (fusion %d, avg %ss / %s frames) "
-            "events=%d dup_blocked=%d swaps=%d | ms align=%s liveness=%s embed=%s search=%s frame=%s",
+            "events=%d dup_blocked=%d swaps=%d crowd(faces=%d deferred=%d body_blocked=%d) "
+            "| ms align=%s liveness=%s embed=%s search=%s frame=%s",
             elapsed, s["frames"], s["faces"], s["checked_share"], s["skip_confirmed"], s["skip_unknown"],
             s["skip_unjudgeable"], s["aligned"], s["embedded"], s["searched"], s["fused_hits"], s["fused"],
             s["confirmed"], s["by_fusion"], s.get("confirm_s"), s.get("confirm_frames"), s["events"],
-            s["dup_blocked"], s["stranger_swaps"], s["align_ms"], s["liveness_ms"], s["embed_ms"], s["search_ms"], s["frame_ms"])
+            s["dup_blocked"], s["stranger_swaps"], s["crowded"], s["deferred"], s["body_blocked"],
+            s["align_ms"], s["liveness_ms"], s["embed_ms"], s["search_ms"], s["frame_ms"])

@@ -1,10 +1,13 @@
 import os
-from dotenv import load_dotenv
+import sys
+
 from sqlalchemy import create_engine, text
 
-load_dotenv('.env')
-url = os.getenv('DATABASE_URL')
-print('Using DATABASE_URL=', url)
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+from app.config import settings  # reads the project's one .env  # noqa: E402
+
+url = settings.db_url
+print('Using database', url.rsplit('@', 1)[-1])  # no password in the output
 engine = create_engine(url, connect_args={"options": "-csearch_path=main"})
 with engine.connect() as conn:
     print('\n-- alembic_version table --')

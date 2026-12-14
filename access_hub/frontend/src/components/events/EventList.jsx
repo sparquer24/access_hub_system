@@ -65,7 +65,7 @@ const EventList = ({ orgId, organizationName, onOpen, onNew, onCheckIn }) => {
         </div>
       </div>
       <EventBrandingDrawer orgId={orgId} organizationName={organizationName} open={branding} onClose={() => setBranding(false)} />
-      <EventPaymentsDrawer orgId={orgId} open={payments} onClose={() => setPayments(false)} />
+      <EventPaymentsDrawer orgId={orgId} open={payments} onClose={() => setPayments(false)} onSaved={load} />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="ah-segmented max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="Filter events">
@@ -110,6 +110,11 @@ const EventList = ({ orgId, organizationName, onOpen, onNew, onCheckIn }) => {
             const capacity = event.capacity_total;
             const pct = capacity ? Math.min(100, Math.round((stats.participants / capacity) * 100)) : null;
             const live = event.status === 'PUBLISHED' && (event.state === 'upcoming' || event.state === 'ongoing');
+            const toVerify = stats.to_verify || 0;
+            const due = stats.due || 0;
+            const hasPayBreakdown = stats.to_verify !== undefined || stats.due !== undefined;
+            const awaitingApproval = hasPayBreakdown ? Math.max((stats.pending || 0) - toVerify - due, 0) : (stats.pending || 0);
+            const hasPaidTypes = event.registration_types?.some((t) => Number(t.price) > 0);
             return (
               <article key={event.id} className="ah-card ah-card-hover flex cursor-pointer flex-col p-4 sm:p-5" onClick={() => onOpen(event.id)}
                 onKeyDown={(e) => { if (e.key === 'Enter') onOpen(event.id); }} tabIndex={0} role="link" aria-label={`Open ${event.title}`}>
@@ -143,8 +148,22 @@ const EventList = ({ orgId, organizationName, onOpen, onNew, onCheckIn }) => {
                     <p className="mt-1 text-xs text-fg-subtle">{stats.participants} of {capacity} places taken</p>
                   </div>
                 )}
-                {stats.pending > 0 && (
-                  <p className="mt-2 text-xs font-semibold text-amber-700">{stats.pending} waiting for approval</p>
+                {(toVerify > 0 || due > 0 || awaitingApproval > 0) && (
+                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs font-semibold">
+                    {toVerify > 0 && (
+                      <span className="text-blue-700">
+                        {toVerify} payment{toVerify === 1 ? '' : 's'} to check
+                      </span>
+                    )}
+                    {due > 0 && (
+                      <span className="text-fg-muted">{due} unpaid</span>
+                    )}
+                    {awaitingApproval > 0 && (
+                      <span className="text-amber-700">
+                        {awaitingApproval} {hasPayBreakdown || !hasPaidTypes ? 'waiting for approval' : 'pending'}
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 <div className="mt-auto flex flex-wrap gap-2 pt-4">

@@ -260,8 +260,12 @@ class TestFusion:
         qdrant = FakeQdrant({"emp1": PERSON})
         deps.search_ams.side_effect = qdrant
 
+        # Views of one stranger (cosine 0.7 to their own face), each a little like emp1
+        face = np.random.default_rng(1000).normal(size=512)
+        face = unit(face - PERSON * float(PERSON @ face) * 0.5)
+
         def stranger(s):
-            v = np.random.default_rng(1000 + s).normal(size=512)
+            v = around(face, 0.7, 1000 + s)
             return unit(v - PERSON * float(PERSON @ v) * 0.5)
         feed(proc, [stranger(s) for s in range(20)])
         seen = [statuses(run(proc, [box_at(300 + 20 * k)], 0.2 * k))[0] for k in range(5)]

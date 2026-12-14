@@ -599,10 +599,10 @@ def _apply_types(event, types_payload, usage):
 
 
 def _check_payments_ready(event):
-    """An open paid type needs the organisation's UPI details, or nobody could pay."""
+    """An open paid type needs an active payment setup (UPI or Razorpay), or nobody could pay."""
     if any(t.is_active and t.price for t in event.registration_types) and \
             not pay_svc.is_ready(pay_svc.get_settings(event.organization_id)):
-        raise _invalid({'registration_types': 'Some registration types have a price. Set up UPI payments '
+        raise _invalid({'registration_types': 'Some registration types have a price. Set up UPI or Razorpay payments '
                                               '(Events → Payments) before people can register for them.'})
 
 
@@ -613,6 +613,7 @@ def create_event(organization_id, payload, user_id):
     event = Event(organization_id=organization_id, created_by=user_id, status=DRAFT)
     _apply_event_fields(event, payload, organization, creating=True)
     _apply_types(event, payload.get('registration_types') or [], {})
+    _check_payments_ready(event)
     event.slug = _unique_slug(slugify(event.title), event.visibility == UNLISTED)
     db.session.add(event)
     db.session.commit()
@@ -632,12 +633,11 @@ def update_event(event, payload):
     if event.status == PUBLISHED and not any(t.is_active for t in event.registration_types):
         db.session.rollback()
         raise _invalid({'registration_types': 'A published event needs at least one active registration type'})
-    if event.status == PUBLISHED:
-        try:
-            _check_payments_ready(event)
-        except ValidationError:
-            db.session.rollback()
-            raise
+    try:
+        _check_payments_ready(event)
+    except ValidationError:
+        db.session.rollback()
+        raise
     if old_visibility == PUBLIC and event.visibility == UNLISTED:
         # The old, guessable link must stop working
         event.slug = _unique_slug(slugify(event.title), True, exclude_id=event.id)

@@ -3,7 +3,7 @@ Make a VAPID key pair for browser push (desktop security alerts).
 
     python scripts/generate_vapid_keys.py
 
-Add the three printed lines to backend/.env and restart the backend. Keep the
+Add the three printed lines to the project's .env (repository root) and restart the backend. Keep the
 same keys afterwards: browsers subscribe against the public key, so changing it
 silently stops every existing subscription until each admin opens the app again.
 """

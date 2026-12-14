@@ -53,6 +53,16 @@ PAY_WAIVED = 'WAIVED'        # organiser let them in free of charge
 PAYMENT_OPEN = (PAY_DUE, PAY_SUBMITTED)
 PAY_UPI = 'UPI'
 PAY_OFFLINE = 'OFFLINE'      # cash, bank transfer, cheque: recorded by the organiser
+PAY_RAZORPAY = 'RAZORPAY'
+
+# What became of one gateway payment (EventGatewayPayment.outcome)
+GW_PENDING = 'PENDING'          # authorized or still processing: not money in the account yet
+GW_SETTLED = 'SETTLED'          # paid for the registration
+GW_FAILED = 'FAILED'            # the attempt failed at the bank / app / gateway
+GW_REFUNDED = 'REFUNDED'        # refunded: paid twice, wrong amount, or for a closed registration
+GW_REFUND_PENDING = 'REFUND_PENDING'  # refund asked for, Razorpay hasn't finished it yet
+GW_REFUND_FAILED = 'REFUND_FAILED'    # refund could not be made: the organiser refunds it by hand
+GW_OUTCOMES = (GW_PENDING, GW_SETTLED, GW_FAILED, GW_REFUNDED, GW_REFUND_PENDING, GW_REFUND_FAILED)
 
 
 class EventCategory(db.Model):
@@ -125,13 +135,17 @@ class EventBranding(db.Model):
 
 
 class EventPaymentSettings(db.Model):
-    """Where the organisation's attendees pay: its own UPI ID (no payment
-    gateway), and the GST it adds on top of ticket prices."""
+    """Where the organisation's attendees pay: Direct UPI (no gateway) or
+    Razorpay Gateway, plus the GST added on top of ticket prices."""
     __tablename__ = 'event_payment_settings'
 
     organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'), primary_key=True)
-    upi_id = db.Column(db.String(100), nullable=True)       # e.g. conference@okaxis; empty = payments off
+    payment_provider = db.Column(db.String(20), nullable=False, default='UPI', server_default='UPI')
+    upi_id = db.Column(db.String(100), nullable=True)       # e.g. conference@okaxis; empty = UPI payments off
     payee_name = db.Column(db.String(100), nullable=True)   # name shown in the attendee's UPI app
+    gateway_key_id = db.Column(db.String(120), nullable=True)
+    gateway_key_secret = db.Column(db.String(255), nullable=True)
+    gateway_webhook_secret = db.Column(db.String(255), nullable=True)
     gst_rate_bp = db.Column(db.Integer, nullable=False, default=1800, server_default='1800')  # basis points: 1800 = 18%
     gstin = db.Column(db.String(15), nullable=True)
     instructions = db.Column(db.Text, nullable=True)        # shown on the payment step (refund policy etc.)
@@ -194,8 +208,12 @@ class EventRegistration(db.Model):
     fee_amount = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     tax_amount = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     tax_rate_bp = db.Column(db.Integer, nullable=False, default=0, server_default='0')  # 1800 = 18%
-    payment_method = db.Column(db.String(16), nullable=True)      # UPI | OFFLINE
-    payment_reference = db.Column(db.String(64), nullable=True, index=True)  # UPI UTR, or the organiser's receipt no.
+    payment_method = db.Column(db.String(16), nullable=True)      # UPI | OFFLINE | RAZORPAY
+    payment_reference = db.Column(db.String(64), nullable=True, index=True)  # UPI UTR, gateway payment id, or receipt no.
+    gateway_order_id = db.Column(db.String(64), nullable=True, index=True)
+    gateway_payment_id = db.Column(db.String(64), nullable=True, index=True)
+    gateway_qr_id = db.Column(db.String(64), nullable=True)
+    gateway_qr_url = db.Column(db.Text, nullable=True)
     payment_due_at = db.Column(db.DateTime, nullable=True)        # unpaid places are held until then
     payment_submitted_at = db.Column(db.DateTime, nullable=True)
     payment_verified_at = db.Column(db.DateTime, nullable=True)
@@ -240,6 +258,46 @@ class EventParticipant(db.Model):
         db.Index('ix_event_participants_event_email', 'event_id', 'email_normalized'),
         db.Index('ix_event_participants_event_phone', 'event_id', 'phone_normalized'),
     )
+
+
+class EventGatewayPayment(db.Model):
+    """
+    Every payment the gateway (Razorpay) reports for a registration: successful,
+    failed, paid twice, paid late or for the wrong amount, and any refund. The
+    registration itself only records the one payment that settled it; this is
+    the full trail the organiser and support look at.
+    """
+    __tablename__ = 'event_gateway_payments'
+
+    id = db.Column(db.String(36), primary_key=True, default=_uuid)
+    registration_id = db.Column(db.String(36), db.ForeignKey('event_registrations.id', ondelete='CASCADE'),
+                                nullable=False, index=True)
+    organization_id = db.Column(db.String(36), db.ForeignKey('organizations.id', ondelete='CASCADE'),
+                                nullable=False, index=True)
+    provider = db.Column(db.String(20), nullable=False, default=PAY_RAZORPAY)
+    payment_id = db.Column(db.String(64), nullable=False, unique=True)
+    order_id = db.Column(db.String(64), nullable=True, index=True)
+    qr_id = db.Column(db.String(64), nullable=True)
+    amount = db.Column(db.Integer, nullable=False, default=0)           # paise
+    currency = db.Column(db.String(3), nullable=False, default='INR')
+    status = db.Column(db.String(20), nullable=False)                    # gateway status: created/authorized/captured/failed/refunded
+    method = db.Column(db.String(20), nullable=True)                     # upi / card / netbanking / wallet
+    bank_reference = db.Column(db.String(64), nullable=True)             # UPI RRN / bank reference, for the attendee's bank
+    error_code = db.Column(db.String(64), nullable=True)
+    error_description = db.Column(db.Text, nullable=True)
+    error_reason = db.Column(db.String(100), nullable=True)
+    error_source = db.Column(db.String(50), nullable=True)
+    error_step = db.Column(db.String(50), nullable=True)
+    outcome = db.Column(db.String(20), nullable=False, default=GW_PENDING)
+    outcome_note = db.Column(db.String(255), nullable=True)              # why it was refunded, etc.
+    refund_id = db.Column(db.String(64), nullable=True)
+    refund_status = db.Column(db.String(20), nullable=True)
+    refund_error = db.Column(db.Text, nullable=True)
+    source = db.Column(db.String(16), nullable=True)                     # CHECKOUT / WEBHOOK / SYNC: who told us first
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    registration = db.relationship('EventRegistration')
 
 
 class EventCheckin(db.Model):

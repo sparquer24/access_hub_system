@@ -6,8 +6,10 @@ run out, and organiser-added registrations paid offline or free.
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from app import db
-from app.models.event import EventRegistration
+from app.models.event import EventPaymentSettings, EventRegistration
 from app.utils.event_helpers import utc_now
 from test_event_management import event_payload, h, make_event, person, type_id, world  # noqa: F401 (fixture)
 
@@ -20,6 +22,20 @@ PAID_TYPES = [
     {'name': 'Defence team', 'kind': 'GROUP', 'capacity': None, 'price': '10000', 'min_participants': 2,
      'max_participants_per_registration': 20},
 ]
+
+
+@pytest.fixture(autouse=True)
+def no_razorpay_network(monkeypatch):
+    """No test talks to the real Razorpay: anything not faked fails loudly."""
+    from app.services import event_payment_service as pay_svc
+    from app.services import razorpay_service as rzp
+
+    def blocked(*args, **kwargs):
+        raise AssertionError('Tests must not call the real Razorpay API')
+
+    monkeypatch.setattr(rzp.requests, 'request', blocked)
+    monkeypatch.setattr(rzp, 'RETRY_BACKOFF_SECONDS', (0, 0))
+    monkeypatch.setattr(pay_svc, 'SYNC_MIN_INTERVAL', 0)
 
 
 def settings_url(world, org='org_a'):
@@ -79,14 +95,56 @@ def test_payment_settings_are_per_organisation(client, world):
     assert client.put(settings_url(world), json=UPI, headers=h(world, 'security_a')).status_code == 403
 
 
-def test_paid_type_needs_upi_before_publishing(client, world):
-    event = make_event(client, world, publish=False, registration_types=PAID_TYPES)
-    res = client.post(f'/api/v2/organizations/{world["org_a"]}/events/{event["id"]}/publish', headers=h(world, 'admin_a'))
+def test_paid_type_needs_upi_on_create_update_and_publish(client, world):
+    events_url = f'/api/v2/organizations/{world["org_a"]}/events'
+    # POST with an active paid type is blocked until UPI is configured
+    res = client.post(events_url, json=event_payload(registration_types=PAID_TYPES), headers=h(world, 'admin_a'))
     assert res.status_code == 400
     assert 'UPI' in res.get_json()['errors']['registration_types']
-    set_up_upi(client, world)
-    res = client.post(f'/api/v2/organizations/{world["org_a"]}/events/{event["id"]}/publish', headers=h(world, 'admin_a'))
+
+    # Creating a free draft works, then PUT adding an active paid type is also blocked
+    draft = make_event(client, world, publish=False)
+    res = client.put(f'{events_url}/{draft["id"]}', json={'registration_types': PAID_TYPES}, headers=h(world, 'admin_a'))
+    assert res.status_code == 400
+    assert 'UPI' in res.get_json()['errors']['registration_types']
+
+    # An inactive paid type is allowed until it is opened or UPI is set up
+    inactive_paid = [dict(t, is_active=False) if t.get('price') else t for t in PAID_TYPES]
+    res = client.put(f'{events_url}/{draft["id"]}', json={'registration_types': inactive_paid}, headers=h(world, 'admin_a'))
     assert res.status_code == 200
+
+    # Once UPI is configured, POST, PUT and publish all succeed
+    set_up_upi(client, world)
+    res = client.put(f'{events_url}/{draft["id"]}', json={'registration_types': PAID_TYPES}, headers=h(world, 'admin_a'))
+    assert res.status_code == 200
+    res = client.post(f'{events_url}/{draft["id"]}/publish', headers=h(world, 'admin_a'))
+    assert res.status_code == 200
+
+    created = make_event(client, world, publish=False, registration_types=PAID_TYPES)
+    # Switching UPI off is blocked while draft is published, allowed once unpublished,
+    # and then blocks publishing the new paid draft
+    res = client.put(settings_url(world), json={**UPI, 'upi_id': ''}, headers=h(world, 'admin_a'))
+    assert res.status_code == 400 and 'upi_id' in res.get_json()['errors']
+    assert client.post(f'{events_url}/{draft["id"]}/unpublish', headers=h(world, 'admin_a')).status_code == 200
+    set_up_upi(client, world, upi_id='')
+    res = client.post(f'{events_url}/{created["id"]}/publish', headers=h(world, 'admin_a'))
+    assert res.status_code == 400
+    assert 'UPI' in res.get_json()['errors']['registration_types']
+
+
+def test_cannot_disable_upi_while_published_event_has_active_paid_types(client, world):
+    event = paid_event(client, world)
+    events_url = f'/api/v2/organizations/{world["org_a"]}/events'
+
+    res = client.put(settings_url(world), json={**UPI, 'upi_id': ''}, headers=h(world, 'admin_a'))
+    assert res.status_code == 400 and 'upi_id' in res.get_json()['errors']
+
+    # Closing all active paid types lets the organiser disable UPI
+    closed_paid = [dict(t, is_active=False) if t.get('price') else t for t in event['registration_types']]
+    assert client.put(f'{events_url}/{event["id"]}', json={'registration_types': closed_paid},
+                      headers=h(world, 'admin_a')).status_code == 200
+    disabled = set_up_upi(client, world, upi_id='')
+    assert disabled['ready'] is False
 
 
 def test_prices_are_shown_in_rupees_and_validated(client, world):
@@ -94,7 +152,7 @@ def test_prices_are_shown_in_rupees_and_validated(client, world):
     prices = {t['name']: t['price'] for t in event['registration_types']}
     assert prices == {'Panelist': 0, 'Student': 1000, 'Corporate': 5000, 'Defence team': 10000}
     public = client.get(f'/api/v2/public/events/{event["slug"]}').get_json()['data']
-    assert public['payment'] == {'currency': 'INR', 'gst_rate': 18, 'ready': True}
+    assert public['payment'] == {'currency': 'INR', 'gst_rate': 18, 'ready': True, 'provider': 'UPI'}
 
     bad = event_payload(registration_types=[{'name': 'X', 'kind': 'INDIVIDUAL', 'price': '12.345'}])
     res = client.post(f'/api/v2/organizations/{world["org_a"]}/events', json=bad, headers=h(world, 'admin_a'))
@@ -240,7 +298,8 @@ def test_unpaid_registration_cannot_check_in(client, world):
 
 def test_payments_switched_off_blocks_paid_registration(client, world):
     event = paid_event(client, world)
-    set_up_upi(client, world, upi_id='')
+    EventPaymentSettings.query.filter_by(organization_id=world['org_a']).update({'upi_id': None})
+    db.session.commit()
     res = register(client, event, 'Corporate')
     assert res.status_code == 409 and res.get_json()['error_code'] == 'PAYMENTS_NOT_SET_UP'
     assert register(client, event, 'Panelist').status_code == 201  # free types still work
@@ -303,7 +362,336 @@ def test_export_has_payment_columns(client, world):
     data = organiser_add(client, world, event, 'Corporate', payment_mode='paid', payment_reference='NEFT 1').get_json()['data']
     from app.services.event_checkin_service import export_rows
     from app.models.event import Event
-    rows = export_rows(db.session.get(Event, event['id']), 'registrations')
-    row = next(r for r in rows if r['Registration no.'] == data['registration_number'])
-    assert row['Payment'] == 'Paid' and row['Total (INR)'] == 5900 and row['GST (INR)'] == 900
-    assert row['Payment reference'] == 'NEFT 1'
+    ev = db.session.get(Event, event['id'])
+    for level in ('registrations', 'participants'):
+        rows = export_rows(ev, level)
+        row = next(r for r in rows if r['Registration no.'] == data['registration_number'])
+        assert row['Payment'] == 'Paid' and row['Fee (INR)'] == 5000 and row['GST (INR)'] == 900
+        assert row['GST rate %'] == 18 and row['Total (INR)'] == 5900
+        assert row['Payment method'] == 'Offline' and row['Payment reference'] == 'NEFT 1'
+        assert row['Payment confirmed at']
+
+
+def test_search_registrations_by_utr_and_reference(client, world):
+    event = paid_event(client, world)
+    upi_reg = register(client, event, 'Corporate', [person(1)]).get_json()['data']
+    send_reference(client, upi_reg['pass_token'], '412345678901')
+    offline_reg = organiser_add(client, world, event, 'Corporate', payment_mode='paid',
+                                payment_reference='NEFT 778812').get_json()['data']
+    register(client, event, 'Panelist', [person(2)])
+
+    base = f'/api/v2/organizations/{world["org_a"]}/events/{event["id"]}/registrations'
+    for q in ('412345678901', '456789', '4123 4567 8901'):
+        rows = client.get(f'{base}?search={q}', headers=h(world, 'admin_a')).get_json()['data']
+        assert [r['registration_number'] for r in rows] == [upi_reg['registration_number']]
+
+    rows = client.get(f'{base}?search=NEFT 778812', headers=h(world, 'admin_a')).get_json()['data']
+    assert [r['registration_number'] for r in rows] == [offline_reg['registration_number']]
+
+
+def test_verify_blocks_duplicate_utr(client, world):
+    event = paid_event(client, world)
+    first = register(client, event, 'Corporate', [person(1)]).get_json()['data']
+    second = register(client, event, 'Corporate', [person(2)]).get_json()['data']
+    assert send_reference(client, first['pass_token'], '412345678901').status_code == 200
+
+    second_id = reg_by_number(second['registration_number']).id
+    # Verifying straight from DUE with an already-used UTR is refused
+    res = action(client, world, event, second_id, 'verify-payment', reference='4123 4567 8901')
+    assert res.status_code == 400 and 'already used' in res.get_json()['errors']['reference']
+
+    # Overwriting a submitted UTR during verify with another active registration's UTR is refused
+    assert send_reference(client, second['pass_token'], '412345678902').status_code == 200
+    res = action(client, world, event, second_id, 'verify-payment', reference='412345678901')
+    assert res.status_code == 400 and 'already used' in res.get_json()['errors']['reference']
+
+    # Once the first registration is cancelled, its UTR can be used again
+    first_id = reg_by_number(first['registration_number']).id
+    assert action(client, world, event, first_id, 'cancel').status_code == 200
+    ok = action(client, world, event, second_id, 'verify-payment', reference='412345678901')
+    assert ok.status_code == 200 and ok.get_json()['data']['payment']['reference'] == '412345678901'
+
+
+def test_paid_type_with_requires_approval_waits_for_approval_after_payment(client, world):
+    set_up_upi(client, world)
+    event = make_event(client, world, registration_types=[
+        {'name': 'VIP Paid', 'kind': 'INDIVIDUAL', 'price': 2000, 'requires_approval': True},
+    ])
+    reg = register(client, event, 'VIP Paid', [person(1)]).get_json()['data']
+    reg_id = reg_by_number(reg['registration_number']).id
+    assert reg['status'] == 'PENDING' and reg['awaiting_payment'] is True and reg['awaiting_approval'] is False
+
+    assert action(client, world, event, reg_id, 'approve').status_code == 409
+    assert send_reference(client, reg['pass_token'], '412345678909').status_code == 200
+
+    verified = action(client, world, event, reg_id, 'verify-payment').get_json()['data']
+    assert verified['payment']['status'] == 'PAID'
+    assert verified['status'] == 'PENDING' and verified['qr'] is None
+    assert verified['pass']['awaiting_payment'] is False and verified['pass']['awaiting_approval'] is True
+
+    approved = action(client, world, event, reg_id, 'approve').get_json()['data']
+    assert approved['status'] == 'CONFIRMED' and approved['qr']
+    assert approved['pass']['awaiting_approval'] is False
+
+
+# --- Razorpay Gateway (dual-provider) ----------------------------------------
+
+RAZORPAY_CFG = {
+    'payment_provider': 'RAZORPAY',
+    'gateway_key_id': 'rzp_test_org12345',
+    'gateway_key_secret': 'secret_test_5678',
+    'gateway_webhook_secret': 'whsec_test_9012',
+    'gst_rate': 18,
+    'gstin': '36AABCS1429B1ZB',
+}
+
+
+def set_up_razorpay(client, world, **overrides):
+    res = client.put(settings_url(world), json={**RAZORPAY_CFG, **overrides}, headers=h(world, 'admin_a'))
+    assert res.status_code == 200, res.get_json()
+    return res.get_json()['data']
+
+
+def test_razorpay_settings_validation_masking_and_env_fallback(client, world, monkeypatch):
+    from app.services import event_payment_service as pay_svc
+
+    res = client.put(settings_url(world), json={'payment_provider': 'STRIPE'}, headers=h(world, 'admin_a'))
+    assert res.status_code == 400 and 'payment_provider' in res.get_json()['errors']
+
+    # Switching to RAZORPAY without org keys or .env fallback fails validation
+    res = client.put(settings_url(world), json={'payment_provider': 'RAZORPAY', 'gateway_key_id': 'bad_key'},
+                     headers=h(world, 'admin_a'))
+    errors = res.get_json()['errors']
+    assert res.status_code == 400 and 'gateway_key_id' in errors and 'gateway_key_secret' in errors
+
+    saved = set_up_razorpay(client, world)
+    assert saved['payment_provider'] == 'RAZORPAY'
+    assert saved['ready'] is True
+    assert saved['gateway_key_id'] == 'rzp_test_org12345'
+    assert saved['gateway_key_secret_set'] is True
+    assert saved['gateway_key_secret_mask'] == '••••5678'
+    assert saved['gateway_webhook_secret_set'] is True
+    assert saved['gateway_webhook_secret_mask'] == '••••9012'
+    assert 'gateway_key_secret' not in saved
+    assert 'gateway_webhook_secret' not in saved
+
+    # Omitting secret keeps existing secret
+    kept = set_up_razorpay(client, world, gateway_key_secret='', gateway_webhook_secret='')
+    assert kept['gateway_key_secret_set'] is True and kept['gateway_key_secret_mask'] == '••••5678'
+
+    # Clearing secret is blocked while a published event has active paid types and no .env fallback
+    ev = make_event(client, world, registration_types=PAID_TYPES)
+    blocked = client.put(settings_url(world), json={**RAZORPAY_CFG, 'clear_gateway_secret': True},
+                         headers=h(world, 'admin_a'))
+    assert blocked.status_code == 400
+
+    # With .env fallback configured, clearing gateway_key_id also clears stale org secret
+    # and resolves (.env key_id, .env key_secret) as a clean pair
+    monkeypatch.setattr(pay_svc.app_settings, 'razorpay_key_id', 'rzp_test_env999')
+    monkeypatch.setattr(pay_svc.app_settings, 'razorpay_key_secret', 'env_secret_1234')
+    cleared = client.put(
+        settings_url(world),
+        json={'payment_provider': 'RAZORPAY', 'gateway_key_id': '',
+              'gst_rate': 18, 'gstin': '36AABCS1429B1ZB'},
+        headers=h(world, 'admin_a'),
+    )
+    assert cleared.status_code == 200, cleared.get_json()
+    cdata = cleared.get_json()['data']
+    assert cdata['ready'] is True and cdata['env_gateway_ready'] is True
+    assert cdata['gateway_key_id'] is None
+    assert cdata['gateway_key_secret_set'] is False and cdata['gateway_key_secret_mask'] is None
+    resolved_id, resolved_secret, _ = pay_svc.resolve_gateway_credentials(pay_svc.get_settings(world['org_a']))
+    assert (resolved_id, resolved_secret) == ('rzp_test_env999', 'env_secret_1234')
+    assert ev['id']
+
+
+def test_razorpay_order_creation_and_checkout_signature_verification(client, world, monkeypatch):
+    import hashlib
+    import hmac
+    from app.services import razorpay_service as rzp
+
+    set_up_razorpay(client, world)
+    event = make_event(client, world, registration_types=PAID_TYPES)
+    public = client.get(f'/api/v2/public/events/{event["slug"]}').get_json()['data']
+    assert public['payment'] == {'currency': 'INR', 'gst_rate': 18, 'ready': True, 'provider': 'RAZORPAY'}
+
+    reg = register(client, event, 'Corporate').get_json()['data']
+    token = reg['pass_token']
+    assert reg['payment']['provider'] == 'RAZORPAY'
+    assert reg['payment']['gateway']['order_id'] is None
+    assert reg['payment']['gateway']['key_id'] == 'rzp_test_org12345'
+    assert reg['payment']['gateway']['amount_paise'] == 590000
+    assert reg['payment']['gateway']['test_mode'] is True
+    assert 'upi' not in reg['payment']
+
+    calls = {'orders': 0}
+
+    def fake_create_order(key_id, key_secret, amount_paise, receipt, notes=None):
+        calls['orders'] += 1
+        assert key_id == 'rzp_test_org12345' and key_secret == 'secret_test_5678'
+        assert amount_paise == 590000
+        return {'id': 'order_rzp_001', 'amount': amount_paise, 'currency': 'INR'}
+
+    def fake_create_qr(key_id, key_secret, amount_paise, name, description, notes=None, close_by=None):
+        return {'id': 'qr_rzp_001', 'image_url': 'https://rzp.io/i/qr_rzp_001.png'}
+
+    def fake_fetch_order(key_id, key_secret, order_id):
+        return {'id': order_id, 'amount': 590000, 'amount_paid': 0, 'status': 'created'}
+
+    def fake_fetch_payment(key_id, key_secret, payment_id):
+        return {'id': payment_id, 'order_id': 'order_rzp_001', 'amount': 590000, 'status': 'captured'}
+
+    monkeypatch.setattr(rzp, 'create_order', fake_create_order)
+    monkeypatch.setattr(rzp, 'create_upi_qr', fake_create_qr)
+    monkeypatch.setattr(rzp, 'fetch_order', fake_fetch_order)
+    monkeypatch.setattr(rzp, 'fetch_payment', fake_fetch_payment)
+
+    res1 = client.post(f'/api/v2/public/event-passes/{token}/gateway/order')
+    assert res1.status_code == 200, res1.get_json()
+    gw = res1.get_json()['data']['payment']['gateway']
+    assert gw['order_id'] == 'order_rzp_001'
+    assert gw['qr_image_url'] == 'https://rzp.io/i/qr_rzp_001.png'
+
+    # Calling again reuses the existing order_id without hitting Razorpay again
+    res2 = client.post(f'/api/v2/public/event-passes/{token}/gateway/order')
+    assert res2.status_code == 200
+    assert res2.get_json()['data']['payment']['gateway']['order_id'] == 'order_rzp_001'
+    assert calls['orders'] == 1
+
+    # Tampered signature is rejected
+    bad = client.post(f'/api/v2/public/event-passes/{token}/gateway/verify', json={
+        'razorpay_order_id': 'order_rzp_001',
+        'razorpay_payment_id': 'pay_rzp_001',
+        'razorpay_signature': 'bad_sig',
+    })
+    assert bad.status_code == 400
+
+    # Valid signature confirms registration and issues QR pass immediately
+    sig = hmac.new(b'secret_test_5678', b'order_rzp_001|pay_rzp_001', hashlib.sha256).hexdigest()
+    ok = client.post(f'/api/v2/public/event-passes/{token}/gateway/verify', json={
+        'razorpay_order_id': 'order_rzp_001',
+        'razorpay_payment_id': 'pay_rzp_001',
+        'razorpay_signature': sig,
+    })
+    assert ok.status_code == 200, ok.get_json()
+    confirmed = ok.get_json()['data']
+    assert confirmed['status'] == 'CONFIRMED' and confirmed['qr'] and confirmed['pdf_available'] is True
+    assert confirmed['payment']['status'] == 'PAID'
+    assert confirmed['payment']['method'] == 'RAZORPAY'
+    assert confirmed['payment']['reference'] == 'pay_rzp_001'
+    assert 'gateway' not in confirmed['payment']
+    assert client.get(f'/api/v2/public/event-passes/{token}/pdf').status_code == 200
+
+
+def test_razorpay_sync_and_view_pass_auto_confirms(client, world, monkeypatch):
+    from app.services import razorpay_service as rzp
+
+    set_up_razorpay(client, world)
+    event = make_event(client, world, registration_types=PAID_TYPES)
+    reg = register(client, event, 'Student').get_json()['data']
+    token = reg['pass_token']
+
+    monkeypatch.setattr(rzp, 'create_order', lambda *a, **kw: {'id': 'order_sync_1', 'amount': 118000})
+    monkeypatch.setattr(rzp, 'create_upi_qr', lambda *a, **kw: None)
+    assert client.post(f'/api/v2/public/event-passes/{token}/gateway/order').status_code == 200
+
+    # Network error during polling fails softly
+    def fail_fetch(*a, **kw):
+        raise rzp.RazorpayError('timeout')
+
+    monkeypatch.setattr(rzp, 'fetch_order_payments', fail_fetch)
+    view = client.get(f'/api/v2/public/event-passes/{token}')
+    assert view.status_code == 200 and view.get_json()['data']['status'] == 'PENDING'
+
+    # Captured payment returned by Razorpay auto-confirms on sync (and on GET pass polling)
+    monkeypatch.setattr(
+        rzp, 'fetch_order_payments',
+        lambda *a, **kw: [{'id': 'pay_sync_99', 'status': 'captured', 'amount': 118000}],
+    )
+    synced = client.post(f'/api/v2/public/event-passes/{token}/gateway/sync')
+    assert synced.status_code == 200
+    sdata = synced.get_json()['data']
+    assert sdata['status'] == 'CONFIRMED' and sdata['qr']
+    assert sdata['payment']['status'] == 'PAID' and sdata['payment']['method'] == 'RAZORPAY'
+
+
+def test_razorpay_webhook_hmac_and_idempotency(client, world, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    from app.services import razorpay_service as rzp
+
+    set_up_razorpay(client, world)
+    event = make_event(client, world, registration_types=PAID_TYPES)
+    reg = register(client, event, 'Corporate').get_json()['data']
+    token = reg['pass_token']
+
+    monkeypatch.setattr(rzp, 'create_order', lambda *a, **kw: {'id': 'order_wh_1', 'amount': 590000})
+    monkeypatch.setattr(rzp, 'create_upi_qr', lambda *a, **kw: None)
+    assert client.post(f'/api/v2/public/event-passes/{token}/gateway/order').status_code == 200
+
+    payload = json.dumps({
+        'event': 'payment.captured',
+        'payload': {
+            'payment': {
+                'entity': {
+                    'id': 'pay_wh_1',
+                    'order_id': 'order_wh_1',
+                    'amount': 590000,
+                    'status': 'captured',
+                }
+            }
+        }
+    }).encode('utf-8')
+
+    bad = client.post('/api/v2/public/webhooks/razorpay', data=payload,
+                      headers={'X-Razorpay-Signature': 'wrong', 'Content-Type': 'application/json'})
+    assert bad.status_code == 400
+
+    sig = hmac.new(b'whsec_test_9012', payload, hashlib.sha256).hexdigest()
+    ok = client.post('/api/v2/public/webhooks/razorpay', data=payload,
+                     headers={'X-Razorpay-Signature': sig, 'Content-Type': 'application/json'})
+    assert ok.status_code == 200 and ok.get_json()['data']['settled'] is True
+
+    # Idempotent replay
+    replay = client.post('/api/v2/public/webhooks/razorpay', data=payload,
+                         headers={'X-Razorpay-Signature': sig, 'Content-Type': 'application/json'})
+    assert replay.status_code == 200 and replay.get_json()['data']['settled'] is False
+
+    passed = client.get(f'/api/v2/public/event-passes/{token}').get_json()['data']
+    assert passed['status'] == 'CONFIRMED' and passed['payment']['status'] == 'PAID'
+    assert passed['payment']['reference'] == 'pay_wh_1'
+
+
+def test_razorpay_requires_approval_waits_for_approval_after_payment(client, world, monkeypatch):
+    import hashlib
+    import hmac
+    from app.services import razorpay_service as rzp
+
+    set_up_razorpay(client, world)
+    event = make_event(client, world, registration_types=[
+        {'name': 'VIP Paid', 'kind': 'INDIVIDUAL', 'price': 2000, 'requires_approval': True},
+    ])
+    reg = register(client, event, 'VIP Paid', [person(1)]).get_json()['data']
+    token = reg['pass_token']
+    reg_id = reg_by_number(reg['registration_number']).id
+
+    monkeypatch.setattr(rzp, 'create_order', lambda *a, **kw: {'id': 'order_vip_1', 'amount': 236000})
+    monkeypatch.setattr(rzp, 'create_upi_qr', lambda *a, **kw: None)
+    monkeypatch.setattr(rzp, 'fetch_payment',
+                        lambda *a, **kw: {'id': 'pay_vip_1', 'order_id': 'order_vip_1', 'amount': 236000, 'status': 'captured'})
+    assert client.post(f'/api/v2/public/event-passes/{token}/gateway/order').status_code == 200
+
+    sig = hmac.new(b'secret_test_5678', b'order_vip_1|pay_vip_1', hashlib.sha256).hexdigest()
+    res = client.post(f'/api/v2/public/event-passes/{token}/gateway/verify', json={
+        'razorpay_order_id': 'order_vip_1',
+        'razorpay_payment_id': 'pay_vip_1',
+        'razorpay_signature': sig,
+    })
+    assert res.status_code == 200
+    after = res.get_json()['data']
+    assert after['payment']['status'] == 'PAID' and after['payment']['method'] == 'RAZORPAY'
+    assert after['status'] == 'PENDING' and after['awaiting_approval'] is True and after['qr'] is None
+
+    approved = action(client, world, event, reg_id, 'approve').get_json()['data']
+    assert approved['status'] == 'CONFIRMED' and approved['qr']

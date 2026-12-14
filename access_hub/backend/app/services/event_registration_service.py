@@ -385,6 +385,7 @@ def reject(registration, user_id, reason=None):
     registration.approved_by = user_id
     registration.approved_at = utc_now()
     db.session.commit()
+    pay_svc.gateway_registration_closed(registration)  # its payment QR stops taking money
     return registration
 
 
@@ -396,6 +397,7 @@ def cancel(registration, user_id=None, reason=None):
     registration.cancelled_by = user_id
     registration.cancel_reason = (reason or '').strip()[:1000] or None
     db.session.commit()
+    pay_svc.gateway_registration_closed(registration)  # its payment QR stops taking money
     return registration
 
 
@@ -460,17 +462,21 @@ def pass_to_dict(registration):
     rtype = registration.registration_type
     category = resolve_category(rtype)
     local_start, local_end = to_local(event.start_at, tz), to_local(event.end_at, tz)
+    awaiting_pay = awaiting_payment(registration)
     # Same entry instructions as the PDF, from the same rules
     instructions = build_instructions(
         PassView(event_title=event.title, registration_number=registration.registration_number,
                  status=registration.status, participant_count=registration.participant_count or 1,
-                 payment_pending=awaiting_payment(registration)),
+                 payment_pending=awaiting_pay),
         branding_svc.pass_settings_to_dict(event)['entry_instructions'],
         bool(local_start and local_end and local_start.date() != local_end.date()),
     )
     return {
         'registration_number': registration.registration_number,
         'status': registration.status,
+        'awaiting_payment': awaiting_pay,
+        'awaiting_approval': registration.status == PENDING and not awaiting_pay,
+        'requires_approval': bool(rtype.requires_approval),
         'qr': qr_for(registration),
         'can_cancel': attendee_can_cancel(registration),
         'registration_type': rtype.name,
@@ -491,7 +497,7 @@ def pass_to_dict(registration):
         'cancel_reason': registration.cancel_reason if registration.status == CANCELLED else None,
         'payment': pay_svc.payment_to_dict(registration),
         # The PDF has no QR until the payment is confirmed, so it isn't offered before
-        'pdf_available': not awaiting_payment(registration),
+        'pdf_available': not awaiting_pay,
         'created_at': fmt_utc(registration.created_at),
         'event': {
             'title': event.title,
@@ -637,14 +643,19 @@ def list_registrations(event, status=None, type_id=None, search=None, duplicate=
             EventParticipant.event_id == event.id,
             or_(EventParticipant.full_name.ilike(like), EventParticipant.email.ilike(like), EventParticipant.phone.ilike(like)),
         )
-        query = query.filter(or_(
+        conditions = [
             EventRegistration.registration_number.ilike(like),
             EventRegistration.contact_name.ilike(like),
             EventRegistration.company_name.ilike(like),
             EventRegistration.contact_phone.ilike(like),
             EventRegistration.contact_email.ilike(like),
+            EventRegistration.payment_reference.ilike(like),
             EventRegistration.id.in_(people),
-        ))
+        ]
+        normalized_utr = pay_svc.normalize_utr(search)
+        if pay_svc.UTR_RE.match(normalized_utr):
+            conditions.append(EventRegistration.payment_reference == normalized_utr)
+        query = query.filter(or_(*conditions))
     total = query.count()
     per_page = min(max(per_page, 1), 100)
     page = max(page, 1)

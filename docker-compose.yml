@@ -28,7 +28,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-access_hub}
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5432:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"   # host side only; containers use postgres:5432
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./access_hub/postgres-init:/docker-entrypoint-initdb.d
@@ -206,6 +206,12 @@ services:
       VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
       VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
       VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
+      # Event payments via Razorpay: fallback keys for organisations that set none of their own
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID:-}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET:-}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET:-}"
+      # Backup check of open online payments with Razorpay, in seconds (0 = off)
+      EVENT_PAYMENT_SYNC_SECONDS: "${EVENT_PAYMENT_SYNC_SECONDS:-120}"
       # Used only by `manage.py seed-all` when it creates logins / demo cameras
       SEED_SUPERADMIN_PASSWORD: "${SEED_SUPERADMIN_PASSWORD:-}"
       SEED_USER_PASSWORD: "${SEED_USER_PASSWORD:-}"
@@ -473,6 +479,12 @@ services:
       FUSION_MIN_VOTES: "${FUSION_MIN_VOTES:-2}"
       TRACK_EVENT_ONCE: "${TRACK_EVENT_ONCE:-true}"
       UNKNOWN_SWAP_SIMILARITY: "${UNKNOWN_SWAP_SIMILARITY:-0.2}"
+      # Crowds: faces within CROWD_FACE_DISTANCE face widths of another face are re-checked every
+      # CROWD_RECHECK_SECONDS; each frame checks as many faces as fit in FACE_BUDGET_MS (0 = all)
+      CROWD_FACE_DISTANCE: "${CROWD_FACE_DISTANCE:-2.0}"
+      CROWD_RECHECK_SECONDS: "${CROWD_RECHECK_SECONDS:-1.0}"
+      FACE_BUDGET_MS: "${FACE_BUDGET_MS:-250}"
+      MIN_FACES_PER_FRAME: "${MIN_FACES_PER_FRAME:-4}"
       RECOGNITION_STATS_SECONDS: "${RECOGNITION_STATS_SECONDS:-60}"
       MAX_YAW_RATIO: "${MAX_YAW_RATIO:-0.60}"
       MIN_PITCH_RATIO: "${MIN_PITCH_RATIO:-0.15}"

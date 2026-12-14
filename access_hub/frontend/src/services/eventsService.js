@@ -29,6 +29,8 @@ export const eventsService = {
     api.put(`${ev(orgId, eventId)}/registrations/${regId}`, payload).then(data),
   registrationAction: (orgId, eventId, regId, action, payload = {}) =>
     api.post(`${ev(orgId, eventId)}/registrations/${regId}/${action}`, payload).then(data),
+  /** Backup: ask Razorpay now about every open online payment of the event. */
+  syncEventPayments: (orgId, eventId) => api.post(`${ev(orgId, eventId)}/payments/sync`).then(data),
 
   summary: (orgId, eventId) => api.get(`${ev(orgId, eventId)}/summary`).then(data),
   exportFile: (orgId, eventId, level) =>
@@ -64,6 +66,13 @@ export const publicEventsService = {
   /** The attendee paid by UPI: send the 12-digit UPI reference (UTR) for the organiser to check. */
   submitPayment: (token, reference) =>
     api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/payment`, { reference }).then(data),
+  /** Razorpay gateway checkout order, signature verification, and status sync. */
+  createGatewayOrder: (token) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/order`).then(data),
+  verifyGatewayPayment: (token, body) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/verify`, body).then(data),
+  syncGatewayPayment: (token) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/sync`).then(data),
   passPdf: (token, params = {}) =>
     api.get(`/api/v2/public/event-passes/${encodeURIComponent(token)}/pdf`, { params, responseType: 'blob' }),
 };
