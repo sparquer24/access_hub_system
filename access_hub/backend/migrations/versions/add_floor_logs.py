@@ -61,7 +61,12 @@ def upgrade():
     op.create_index('ix_floor_logs_camera_id', 'floor_logs', ['camera_id'])
 
     # Legacy visitor movements (none were ever written by the app, but keep any
-    # that came from elsewhere)
+    # that came from elsewhere). The initial schema created visitor_movement_logs
+    # without status/tower; on older databases the app added them at runtime
+    # (VisitorService._ensure_visitor_movement_status_column), but a fresh database
+    # reaches this point without them, so add them here before reading them.
+    op.execute("ALTER TABLE visitor_movement_logs ADD COLUMN IF NOT EXISTS status VARCHAR(20)")
+    op.execute("ALTER TABLE visitor_movement_logs ADD COLUMN IF NOT EXISTS tower VARCHAR(100)")
     op.execute("""
         INSERT INTO floor_logs (id, organization_id, person_type, visitor_id, person_name,
                                 access_status, reason, direction, source, floor, building,
