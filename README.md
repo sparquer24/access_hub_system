@@ -25,8 +25,17 @@ Everything runs from the root `docker-compose.yml`.
 
 After code changes, run `rebuild.bat`. It rebuilds every application image and restarts the stack.
 
+**Database tables** come only from the Alembic migrations in `access_hub/backend/migrations`.
+The backend runs them every time it starts (`flask db upgrade`). To create or update the tables
+without starting the app, run `migrate.bat` / `./migrate.sh`; `check_db.bat` / `./check_db.sh`
+reports the migration version, any missing table or column, and whether the seed has run.
+Inside the backend container, `python manage.py init-db` runs the same migrations and
+`python manage.py reset-db` deletes everything and rebuilds it. Don't use `db.create_all()`:
+it can't build this schema, and Alembic can't upgrade the tables it makes.
+
 **Linux (Ubuntu):** every `.bat` has a `.sh` twin: `./start.sh`, `./stop.sh`, `./rebuild.sh`,
-`./seed.sh`, `./webcam.sh` (run `chmod +x *.sh` once, or call them with `bash start.sh`).
+`./seed.sh`, `./migrate.sh`, `./check_db.sh`, `./webcam.sh` (already executable; on an older
+copy run `chmod +x *.sh` once, or call them with `bash start.sh`).
 They add `docker-compose.cpu.yml` automatically when Docker has no NVIDIA runtime; set
 `COMPOSE_CPU=true` or `false` in `.env` to force a mode. `webcam.sh` streams `/dev/video0`
 (or the `/dev/...` path in `WEBCAM_DEVICE`) and needs `ffmpeg`.
@@ -48,7 +57,8 @@ They add `docker-compose.cpu.yml` automatically when Docker has no NVIDIA runtim
    `ENVIRONMENT=prod`, `PLAIN_HTTP_PORT=127.0.0.1:3000`,
    `CORS_ORIGINS=` (empty; SERVER_NAME is always allowed), and fresh secrets. `prod` refuses to
    start with secrets shorter than 32 characters (database password: 16).
-5. `./start.sh`, `./seed.sh` (first time), then `bash tools/issue_cert.sh you@example.com`.
+5. `./migrate.sh` (creates the tables and checks them), `./start.sh`, `./seed.sh` (first time),
+   then `bash tools/issue_cert.sh you@example.com`.
 
 ## Network layout
 
