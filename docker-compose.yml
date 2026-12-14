@@ -1,7 +1,8 @@
 # Access Hub: web app, backend and face-recognition pipeline.
 # All secrets and site-specific values come from .env (copy .env.example).
 # nginx (the frontend service) is the only public entry point; other ports are
-# published on BIND_ADDRESS (127.0.0.1 by default) for local tools only.
+# published on BIND_ADDRESS (127.0.0.1 by default) for local tools only. Every host port
+# can be changed in .env (*_PORT); start.sh checks that they are free first.
 
 x-rabbitmq-auth: &rabbitmq-auth
   RABBITMQ_HOST: rabbitmq
@@ -81,7 +82,7 @@ services:
     container_name: redis
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:6379:6379"
+      - "${BIND_ADDRESS:-127.0.0.1}:${REDIS_HOST_PORT:-6379}:6379"
     networks:
       - core_net
     restart: unless-stopped
@@ -100,8 +101,8 @@ services:
       # CLI tools (incl. the healthcheck) start their own Erlang VM; 2 schedulers is plenty.
       RABBITMQ_CTL_ERL_ARGS: "+S 2:2"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5672:5672"     # AMQP
-      - "${BIND_ADDRESS:-127.0.0.1}:15672:15672"   # management UI
+      - "${BIND_ADDRESS:-127.0.0.1}:${RABBITMQ_HOST_PORT:-5672}:5672"       # AMQP
+      - "${BIND_ADDRESS:-127.0.0.1}:${RABBITMQ_UI_HOST_PORT:-15672}:15672"  # management UI
     networks:
       - core_net
     restart: unless-stopped
@@ -118,7 +119,7 @@ services:
     image: qdrant/qdrant:v1.20.0   # pinned: an upgrade migrates the face database
     container_name: qdrant
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:6333:6333"
+      - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}:6333"
     volumes:
       - qdrant_data:/qdrant/storage
     networks:
@@ -155,7 +156,7 @@ services:
       QDRANT_SCORE_THRESHOLD: "${QDRANT_SCORE_THRESHOLD:-0.45}"
       DUPLICATE_THRESHOLD: "${DUPLICATE_THRESHOLD:-0.45}"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_API_HOST_PORT:-8000}:8000"
     depends_on:
       qdrant:
         condition: service_healthy
@@ -218,7 +219,7 @@ services:
       RTSP_STREAM_ENTRY: "${RTSP_STREAM_ENTRY:-}"
       RTSP_STREAM_EXIT: "${RTSP_STREAM_EXIT:-}"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5001:5001"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_HOST_PORT:-5001}:5001"
     depends_on:
       postgres:
         condition: service_healthy

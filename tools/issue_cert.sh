@@ -32,6 +32,15 @@ if [[ "$name" =~ ^[0-9.]+$ ]]; then
     exit 1
 fi
 
+http_port=$(read_env HTTP_PORT)
+http_port=${http_port:-80}
+if [ "${http_port##*:}" != 80 ] || [[ "$http_port" == 127.* ]]; then
+    echo "[ERROR] HTTP_PORT=$http_port: the container does not hold the public port 80, so Let's"
+    echo "        Encrypt cannot reach it. If this host's own nginx holds 80/443, use instead:"
+    echo "        sudo bash tools/host_nginx.sh you@example.com"
+    exit 1
+fi
+
 ensure_docker || exit 1
 
 if ! docker compose ps --status running --services 2>/dev/null | grep -qx frontend; then

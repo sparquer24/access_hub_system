@@ -97,7 +97,8 @@ check_env() {
     fi
     local shadowed=()
     local k
-    for k in SERVER_NAME API_SERVER_NAME DOCS_SERVER_NAME REACT_APP_API_BASE_URL; do
+    for k in SERVER_NAME API_SERVER_NAME DOCS_SERVER_NAME REACT_APP_API_BASE_URL \
+             HTTP_PORT HTTPS_PORT PLAIN_HTTP_PORT POSTGRES_HOST_PORT; do
         if [ -n "${!k+x}" ] && [ "${!k}" != "$(read_env "$k")" ]; then shadowed+=("$k"); fi
     done
     if [ ${#shadowed[@]} -gt 0 ]; then
@@ -105,6 +106,72 @@ check_env() {
         echo "          Docker Compose uses the shell's. Run: unset ${shadowed[*]}"
     fi
     return 0
+}
+
+# check_ports [SERVICE...]: makes sure the host ports the stack publishes (from
+# `docker compose config`, so .env and override files count) are free, before compose fails
+# halfway. Ports held by this stack's own running containers are fine. With no SERVICE, checks
+# every service. Needs ss and python3; skipped without them. Call after set_compose_files.
+check_ports() {
+    command -v ss >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
+    local listing running svc target ip port proto line local_addr addr holder conflicts=()
+    listing=$(docker compose "${COMPOSE_FILES[@]}" config --format json 2>/dev/null | python3 -c '
+import json, sys
+only = set(sys.argv[1:])
+for name, svc in (json.load(sys.stdin).get("services") or {}).items():
+    if only and name not in only:
+        continue
+    for p in svc.get("ports") or []:
+        pub = str(p.get("published") or "")
+        if pub.isdigit():
+            print(name, p.get("target"), p.get("host_ip") or "0.0.0.0", pub, p.get("protocol") or "tcp")
+' "$@") || return 0
+    running=$(docker compose "${COMPOSE_FILES[@]}" ps --status running --services 2>/dev/null)
+
+    while read -r svc target ip port proto; do
+        [ -n "$port" ] || continue
+        grep -qxF "$svc" <<<"$running" && continue   # held by our own container
+        while read -r line; do
+            [ -n "$line" ] || continue
+            local_addr=$(awk '{print $4}' <<<"$line")
+            addr=${local_addr%:*}
+            # Two listeners clash unless both are on different specific addresses
+            case "$addr" in
+                "*" | 0.0.0.0 | "[::]" | "[$ip]" | "$ip") ;;
+                *) case "$ip" in 0.0.0.0 | "::") ;; *) continue ;; esac ;;
+            esac
+            holder=$(grep -o 'users:(("[^"]*"' <<<"$line" | cut -d'"' -f2)
+            conflicts+=("$(printf '%-12s %-22s %-22s %s' "$svc" "$ip:$port" "$(port_env_name "$svc" "$target")" "${holder:+(used by $holder)}")")
+            break
+        done < <(if [ "$proto" = udp ]; then ss -Hlunp "sport = :$port"; else ss -Hltnp "sport = :$port"; fi 2>/dev/null)
+    done <<<"$listing"
+
+    [ ${#conflicts[@]} -eq 0 ] && return 0
+    echo "[ERROR] These host ports are already in use on this machine:"
+    printf '          %-12s %-22s %-22s\n' SERVICE "HOST PORT" "SET IN .env"
+    printf '          %s\n' "${conflicts[@]}"
+    echo "        Give Access Hub free ports in .env (see 'sudo ss -ltnp' for what is taken)."
+    echo "        If this host's own nginx holds 80/443 for other sites, set"
+    echo "        HTTP_PORT=127.0.0.1:8081 and HTTPS_PORT=127.0.0.1:8444 and put Access Hub into that"
+    echo "        nginx: sudo bash tools/host_nginx.sh you@example.com (README: shared server)."
+    return 1
+}
+
+# port_env_name SERVICE CONTAINER_PORT: the .env variable that sets that port's host side
+port_env_name() {
+    case "$1:$2" in
+        frontend:80) echo HTTP_PORT ;;
+        frontend:443) echo HTTPS_PORT ;;
+        frontend:8080) echo PLAIN_HTTP_PORT ;;
+        postgres:5432) echo POSTGRES_HOST_PORT ;;
+        redis:6379) echo REDIS_HOST_PORT ;;
+        rabbitmq:5672) echo RABBITMQ_HOST_PORT ;;
+        rabbitmq:15672) echo RABBITMQ_UI_HOST_PORT ;;
+        qdrant:6333) echo QDRANT_HOST_PORT ;;
+        qdrant_api:8000) echo QDRANT_API_HOST_PORT ;;
+        backend:5001) echo BACKEND_HOST_PORT ;;
+        *) echo "(docker-compose.yml)" ;;
+    esac
 }
 
 # set_compose_files: fills the COMPOSE_FILES array. Adds docker-compose.cpu.yml when the

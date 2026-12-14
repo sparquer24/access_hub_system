@@ -50,8 +50,9 @@ They add `docker-compose.cpu.yml` automatically when Docker has no NVIDIA runtim
    (`SERVER_NAME`, `API_SERVER_NAME`, `DOCS_SERVER_NAME`; e.g. `accesshub.sparquer.ai`,
    `api.accesshub.sparquer.ai`, `docs.accesshub.sparquer.ai`).
 3. Open ports 80 and 443 in the cloud firewall / security group (and `sudo ufw allow 80,443/tcp`
-   if ufw is on). Nothing else on the host may use them: `sudo ss -ltnp | grep -E ':(80|443) '`
-   (stop a host nginx or apache with `sudo systemctl disable --now nginx apache2`).
+   if ufw is on). Check what already uses them: `sudo ss -ltnp | grep -E ':(80|443) '`. If the
+   host's own nginx serves other sites there, keep it and follow "Shared server" below instead
+   of step 5's `issue_cert.sh`.
 4. `.env` on the server: `SERVER_NAME=<domain>`, `API_SERVER_NAME=api.<domain>`,
    `DOCS_SERVER_NAME=docs.<domain>`, `REACT_APP_API_BASE_URL=https://api.<domain>`,
    `ENVIRONMENT=prod`, `PLAIN_HTTP_PORT=127.0.0.1:3000`,
@@ -59,6 +60,27 @@ They add `docker-compose.cpu.yml` automatically when Docker has no NVIDIA runtim
    start with secrets shorter than 32 characters (database password: 16).
 5. `./migrate.sh` (creates the tables and checks them), `./start.sh`, `./seed.sh` (first time),
    then `bash tools/issue_cert.sh you@example.com`.
+
+`start.sh`, `rebuild.sh` and `migrate.sh` first check that every host port the stack publishes
+is free, and name the `.env` variable to change for each one that is taken (`HTTP_PORT`,
+`HTTPS_PORT`, `PLAIN_HTTP_PORT`, `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `RABBITMQ_HOST_PORT`,
+`RABBITMQ_UI_HOST_PORT`, `QDRANT_HOST_PORT`, `QDRANT_API_HOST_PORT`, `BACKEND_HOST_PORT`).
+
+### Shared server (the host's nginx already uses 80/443)
+
+The host nginx keeps 80/443 and forwards the Access Hub names to the container's plain-HTTP
+port; HTTPS and the certificate live in the host nginx. Other sites on it are not touched.
+
+1. In `.env`, move the container off 80/443 (published on localhost only):
+   `HTTP_PORT=127.0.0.1:8081`, `HTTPS_PORT=127.0.0.1:8444`, `PLAIN_HTTP_PORT=127.0.0.1:3000`
+   (any free ports), then `./start.sh`.
+2. `sudo apt install certbot` if the host has no certbot, then
+   `sudo bash tools/host_nginx.sh you@example.com`. It writes `/etc/nginx/sites-available/accesshub`
+   (enabled as `zz-accesshub`, so the host's existing default site stays the default)
+   for `SERVER_NAME`, `API_SERVER_NAME` and `DOCS_SERVER_NAME`, checks it with `nginx -t`
+   (rolling back if it fails), and issues one Let's Encrypt certificate with the host's certbot;
+   certbot's timer renews it and reloads nginx. Run it again after changing a host name or
+   `PLAIN_HTTP_PORT`.
 
 ## Network layout
 
@@ -77,10 +99,11 @@ LAN). `/api/internal/*` is never served publicly, except `/api/internal/lpr/even
 |---|---|
 | 80 | Let's Encrypt challenges; everything else redirects to HTTPS |
 | 443 | HTTPS: React app, plus `/api`, `/socket.io`, `/uploads` proxied to the backend |
-| 3000 | Same as 443 over plain HTTP (LAN, dev tunnels) |
+| 3000 | Same as 443 over plain HTTP for all three hosts (LAN, dev tunnels, a host nginx in front) |
 
-Postgres (5432, or `POSTGRES_HOST_PORT`), Redis (6379), RabbitMQ (5672 / 15672), Qdrant (6333), qdrant-api (8000)
-and the backend (5001) are published only on `BIND_ADDRESS`, which defaults to `127.0.0.1`.
+Postgres (5432), Redis (6379), RabbitMQ (5672 / 15672), Qdrant (6333), qdrant-api (8000)
+and the backend (5001) are published only on `BIND_ADDRESS`, which defaults to `127.0.0.1`;
+each host port can be changed in `.env` (`*_HOST_PORT`, see `.env.example`).
 Set `BIND_ADDRESS=0.0.0.0` only if another machine must reach them directly.
 
 The nginx config is a template, `access_hub/frontend/nginx/templates/default.conf.template`,

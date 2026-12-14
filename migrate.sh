@@ -12,6 +12,7 @@ echo "======================================================="
 
 ensure_docker || exit 1
 set_compose_files
+check_ports postgres || exit 1
 
 echo
 echo "[1/4] Building the backend image (it carries the migrations)..."

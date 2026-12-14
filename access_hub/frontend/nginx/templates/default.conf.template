@@ -36,6 +36,9 @@ map $host $backend_upstream {
 }
 
 client_max_body_size ${CLIENT_MAX_BODY_SIZE};
+# Relative Location headers: behind another proxy, nginx's own scheme and port (http, 8080)
+# are not what the browser used.
+absolute_redirect off;
 proxy_read_timeout ${PROXY_READ_TIMEOUT};
 
 gzip on;
@@ -60,8 +63,11 @@ server {
     }
 }
 
-# ── Web app (SERVER_NAME). Also the default for any other name / IP, and the plain-HTTP
-#    twin on 8080 (published on PLAIN_HTTP_PORT) for LAN / local access.
+# Port 8080 (published on PLAIN_HTTP_PORT) is plain HTTP for all three hosts: LAN / local
+# access, and the upstream when the host's own nginx terminates TLS on a shared server
+# (tools/host_nginx.sh).
+
+# ── Web app (SERVER_NAME). Also the default for any other name / IP.
 server {
     listen 443 ssl default_server;
     listen 8080 default_server;
@@ -121,6 +127,7 @@ server {
 # ── Backend API (API_SERVER_NAME): REST, Socket.IO and uploaded files; no web app.
 server {
     listen 443 ssl;
+    listen 8080;
     http2 on;
     server_name ${API_SERVER_NAME} api.invalid;
     include /etc/nginx/snippets/tls.conf;
@@ -163,6 +170,7 @@ server {
 #    host (the spec's host is SWAGGER_HOST = API_SERVER_NAME).
 server {
     listen 443 ssl;
+    listen 8080;
     http2 on;
     server_name ${DOCS_SERVER_NAME} docs.invalid;
     include /etc/nginx/snippets/tls.conf;
