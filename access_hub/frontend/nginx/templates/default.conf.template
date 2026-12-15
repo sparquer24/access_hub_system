@@ -98,6 +98,10 @@ server {
         include /etc/nginx/snippets/proxy-headers.conf;
     }
 
+    location = /api/docs {
+        if ($docs_on_app_host = 0) { return 404; }
+        return 302 /api/docs/;
+    }
     location ^~ /api/docs/ {
         if ($docs_on_app_host = 0) { return 404; }
         proxy_pass $backend_upstream;
@@ -136,6 +140,10 @@ server {
     include /etc/nginx/snippets/internal-api.conf;
 
     # Swagger lives on DOCS_SERVER_NAME when that is set
+    location = /api/docs {
+        if ($docs_on_api_host = 0) { return 404; }
+        return 302 /api/docs/;
+    }
     location ^~ /api/docs/ {
         if ($docs_on_api_host = 0) { return 404; }
         proxy_pass $backend_upstream;
@@ -180,6 +188,9 @@ server {
         return 302 /api/docs/;
     }
 
+    location = /api/docs {
+        return 302 /api/docs/;
+    }
     location ^~ /api/docs/ {
         proxy_pass $backend_upstream;
         include /etc/nginx/snippets/proxy-headers.conf;

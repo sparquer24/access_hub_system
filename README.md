@@ -64,7 +64,7 @@ They add `docker-compose.cpu.yml` automatically when Docker has no NVIDIA runtim
 `start.sh`, `rebuild.sh` and `migrate.sh` first check that every host port the stack publishes
 is free, and name the `.env` variable to change for each one that is taken (`HTTP_PORT`,
 `HTTPS_PORT`, `PLAIN_HTTP_PORT`, `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `RABBITMQ_HOST_PORT`,
-`RABBITMQ_UI_HOST_PORT`, `QDRANT_HOST_PORT`, `QDRANT_API_HOST_PORT`, `BACKEND_HOST_PORT`).
+`RABBITMQ_UI_HOST_PORT`, `QDRANT_HOST_PORT`, `MEDIAMTX_HOST_PORT`, `QDRANT_API_HOST_PORT`, `BACKEND_HOST_PORT`).
 
 ### Shared server (the host's nginx already uses 80/443)
 

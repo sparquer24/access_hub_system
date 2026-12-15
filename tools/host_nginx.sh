@@ -92,6 +92,15 @@ if command -v curl >/dev/null 2>&1; then
         echo "[WARNING] The Access Hub nginx does not answer on http://$upstream (HTTP $code)."
         echo "          Start the stack (./start.sh) with PLAIN_HTTP_PORT=$plain; until then the"
         echo "          site returns 502."
+    else
+        api_host=$(read_env API_SERVER_NAME)
+        api_host=${api_host:-$name}
+        api_code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Host: $api_host" "http://$upstream/api/health" || true)
+        if [ "$api_code" != 200 ]; then
+            echo "[WARNING] The Access Hub backend does not answer on http://$upstream/api/health (HTTP $api_code)."
+            echo "          Wait for backend startup/migrations (./start.sh); until then API"
+            echo "          requests return 502."
+        fi
     fi
 fi
 
@@ -252,7 +261,11 @@ if [ "$need_issue" = 1 ]; then
             --deploy-hook "systemctl reload nginx"; then
         echo
         echo "[ERROR] Certificate request failed. Check the DNS records and that port 80 is open"
-        echo "        to the internet. The site is installed without HTTPS for now."
+        if [ "$have_cert" = 1 ]; then
+            echo "        to the internet. Keeping the existing HTTPS certificate for now (new names may lack coverage)."
+        else
+            echo "        to the internet. The site is installed without HTTPS for now."
+        fi
         exit 1
     fi
 fi

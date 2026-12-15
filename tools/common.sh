@@ -168,6 +168,7 @@ port_env_name() {
         rabbitmq:5672) echo RABBITMQ_HOST_PORT ;;
         rabbitmq:15672) echo RABBITMQ_UI_HOST_PORT ;;
         qdrant:6333) echo QDRANT_HOST_PORT ;;
+        mediamtx:8554) echo MEDIAMTX_HOST_PORT ;;
         qdrant_api:8000) echo QDRANT_API_HOST_PORT ;;
         backend:5001) echo BACKEND_HOST_PORT ;;
         *) echo "(docker-compose.yml)" ;;

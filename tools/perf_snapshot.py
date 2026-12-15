@@ -27,26 +27,30 @@ import time
 import urllib.request
 from pathlib import Path
 
-RABBIT = "http://localhost:15672/api"
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _env(name):
+def _env(name, default=None):
     """From the environment, else from the project's .env (next to docker-compose.yml)."""
     if os.environ.get(name):
         return os.environ[name]
-    env_file = Path(__file__).resolve().parents[1] / ".env"
+    env_file = REPO_ROOT / ".env"
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
             key, sep, value = line.partition("=")
             if sep and key.strip() == name:
-                return value.strip()
+                val = value.strip()
+                if val:
+                    return val
+    if default is not None:
+        return default
     sys.exit(f"{name} is not set (environment or .env)")
 
 
+RABBIT = f"http://localhost:{_env('RABBITMQ_UI_HOST_PORT', '15672')}/api"
 RABBIT_AUTH = "Basic " + base64.b64encode(
     f"{_env('RABBITMQ_USER')}:{_env('RABBITMQ_PASSWORD')}".encode()).decode()
 FRAME_QUEUES = ("frames_queue", "object_detection")
-REDIS_CONTAINER = "redis"
 REDIS_DB = "2"
 
 
@@ -120,8 +124,8 @@ def container_stats():
 
 
 def _redis(*args):
-    return subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "-n", REDIS_DB, *args],
-                          capture_output=True, text=True, timeout=15).stdout
+    return subprocess.run(["docker", "compose", "exec", "-T", "redis", "redis-cli", "-n", REDIS_DB, *args],
+                          cwd=REPO_ROOT, capture_output=True, text=True, timeout=15).stdout
 
 
 def stage_metrics():

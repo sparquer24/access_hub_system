@@ -47,7 +47,7 @@ services:
   #   docker compose exec -T accesshub-db pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
   db_backup:
     image: postgres:15
-    container_name: db_backup
+    container_name: accesshub-db-backup
     environment:
       PGHOST: accesshub-db
       PGUSER: ${POSTGRES_USER:-admin}
@@ -83,7 +83,7 @@ services:
 
   redis:
     image: redis:7
-    container_name: redis
+    container_name: accesshub-redis
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${REDIS_HOST_PORT:-6379}:6379"
@@ -98,7 +98,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: rabbitmq
+    container_name: accesshub-rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
@@ -121,7 +121,7 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.20.0   # pinned: an upgrade migrates the face database
-    container_name: qdrant
+    container_name: accesshub-qdrant
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}:6333"
     volumes:
@@ -140,9 +140,9 @@ services:
   # register the camera in the app as rtsp://mediamtx:8554/webcam)
   mediamtx:
     image: bluenviron/mediamtx:1.9.3
-    container_name: mediamtx
+    container_name: accesshub-mediamtx
     ports:
-      - "127.0.0.1:8554:8554"
+      - "127.0.0.1:${MEDIAMTX_HOST_PORT:-8554}:8554"
     networks:
       - accesshub_net
     restart: unless-stopped
@@ -180,7 +180,7 @@ services:
     build:
       context: ./access_hub/backend
       dockerfile: Dockerfile
-    container_name: fullstack-backend
+    container_name: accesshub-backend
     # Migrations run before serving (the backend owns the shared schema)
     command: sh -c "flask db upgrade && gunicorn -c gunicorn.conf.py wsgi:app"
     environment:
@@ -228,9 +228,9 @@ services:
       accesshub-db:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
       qdrant_api:
-        condition: service_started
+        condition: service_healthy
     networks:
       - accesshub_net
     restart: unless-stopped
@@ -249,7 +249,7 @@ services:
       dockerfile: Dockerfile
       args:
         REACT_APP_API_BASE_URL: ${REACT_APP_API_BASE_URL:-}
-    container_name: fullstack-frontend
+    container_name: accesshub-frontend
     environment:
       SERVER_NAME: ${SERVER_NAME:-localhost}
       # Own hosts for the API and Swagger (empty = served from SERVER_NAME)
@@ -266,7 +266,8 @@ services:
       - ./access_hub/certbot/conf:/etc/letsencrypt:ro
       - ./access_hub/certbot/www:/var/www/certbot:ro
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - accesshub_net
     restart: unless-stopped
@@ -280,7 +281,7 @@ services:
   # see README.md "HTTPS certificate".
   certbot:
     image: certbot/certbot:v2.11.0
-    container_name: certbot
+    container_name: accesshub-certbot
     volumes:
       - ./access_hub/certbot/conf:/etc/letsencrypt
       - ./access_hub/certbot/www:/var/www/certbot
@@ -295,7 +296,7 @@ services:
     build:
       context: ./face_recognition_mastercode/registration
       dockerfile: Dockerfile
-    container_name: registration_celery
+    container_name: accesshub-celery
     command: celery -A main.celery worker --loglevel=info
     profiles: ["legacy-registration"]
     environment:
@@ -329,7 +330,7 @@ services:
   # services' MAX_FRAME_AGE_SECONDS. RabbitMQ has no volume, so this is re-applied on start.
   rabbitmq_policies:
     image: curlimages/curl:8.10.1
-    container_name: rabbitmq_policies
+    container_name: accesshub-rabbitmq-policies
     command:
       - --retry
       - "10"
@@ -359,7 +360,7 @@ services:
     build:
       context: ./face_recognition_mastercode
       dockerfile: frame-extractor/Dockerfile
-    container_name: camera_manager
+    container_name: accesshub-camera-manager
     command: ["python3", "manager.py"]
     stop_grace_period: 30s
     environment:
