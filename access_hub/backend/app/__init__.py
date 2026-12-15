@@ -524,7 +524,7 @@ def create_app():
     def readiness_check():
         try:
             # Query to count tables in the 'public' schema, which is standard for user tables.
-            query = text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main'")
+            query = text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
             result = db.session.execute(query)
             # .scalar_one() fetches the first column of the first row and ensures there is exactly one result.
             table_count = result.scalar_one()

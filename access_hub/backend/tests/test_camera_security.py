@@ -58,7 +58,7 @@ def _auth(token):
 # ── stream URL checks ───────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("url", [
-    "rtsp://redis:6379/x", "rtsp://postgres:5432/x", "rtsp://backend:5001/x", "rtsp://localhost/x",
+    "rtsp://redis:6379/x", "rtsp://postgres:5432/x", "rtsp://accesshub-db:5432/x", "rtsp://backend:5001/x", "rtsp://localhost/x",
     "rtsp://127.0.0.1:554/x", "rtsp://169.254.169.254/latest", "rtsp://[::1]/x", "rtsp://0.0.0.0/x",
     "rtsp://2130706433/x", "rtsp://host.docker.internal/x", "rtsp://user:pw@REDIS./x",
 ])

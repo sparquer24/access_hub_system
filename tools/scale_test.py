@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import perf_snapshot as ps  # noqa: E402
 
 PIPELINE = ("object_detector", "face_recognizer", "camera_manager", "rabbitmq", "redis", "qdrant",
-            "access_hub-qdrant_api-1", "fullstack-backend", "postgres")
+            "access_hub-qdrant_api-1", "fullstack-backend", "accesshub-db")
 LOAD_IMAGE = "access_hub_full_software-object_detector"
 
 

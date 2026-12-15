@@ -163,7 +163,7 @@ port_env_name() {
         frontend:80) echo HTTP_PORT ;;
         frontend:443) echo HTTPS_PORT ;;
         frontend:8080) echo PLAIN_HTTP_PORT ;;
-        postgres:5432) echo POSTGRES_HOST_PORT ;;
+        accesshub-db:5432) echo POSTGRES_HOST_PORT ;;
         redis:6379) echo REDIS_HOST_PORT ;;
         rabbitmq:5672) echo RABBITMQ_HOST_PORT ;;
         rabbitmq:15672) echo RABBITMQ_UI_HOST_PORT ;;

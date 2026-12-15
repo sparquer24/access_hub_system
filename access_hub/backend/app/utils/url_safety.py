@@ -44,7 +44,7 @@ def safe_source_config(config):
 # must not be able to aim one at this server or its services (SSRF). These are this stack's
 # container names (docker-compose.yml); mediamtx, the webcam relay, is allowed by default.
 _INTERNAL_HOSTS = frozenset({
-    "localhost", "postgres", "db_backup", "redis", "rabbitmq", "rabbitmq_policies", "qdrant",
+    "localhost", "postgres", "accesshub-db", "db_backup", "redis", "rabbitmq", "rabbitmq_policies", "qdrant",
     "qdrant_api", "access_hub-qdrant_api-1", "backend", "fullstack-backend", "frontend",
     "fullstack-frontend", "certbot", "celery", "registration_celery", "camera_manager",
     "object_detector", "face_recognizer",

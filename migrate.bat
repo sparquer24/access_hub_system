@@ -30,11 +30,11 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo.
-echo [2/4] Starting postgres...
-docker compose %COMPOSE_FILES% up -d --wait postgres
+echo [2/4] Starting accesshub-db...
+docker compose %COMPOSE_FILES% up -d --wait accesshub-db
 if %ERRORLEVEL% NEQ 0 (
     echo.
-    echo [ERROR] postgres did not start. See: docker compose logs --tail 50 postgres
+    echo [ERROR] accesshub-db did not start. See: docker compose logs --tail 50 accesshub-db
     pause
     exit /b 1
 )

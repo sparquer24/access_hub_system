@@ -32,7 +32,8 @@ def _local_db_url() -> str:
         return ""
     user = values.get("POSTGRES_USER") or "admin"
     database = values.get("POSTGRES_DB") or "access_hub"
-    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@localhost:5432/{database}"
+    port = (values.get("POSTGRES_HOST_PORT") or "5433").strip()
+    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@localhost:{port}/{database}"
 
 
 def _build_db_url() -> str:

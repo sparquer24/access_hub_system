@@ -18,7 +18,7 @@ if %STATUS% EQU 0 (
     echo [ERROR] The database is not complete. See why the backend stopped with:
     echo         docker compose logs --tail 80 backend
 ) else (
-    echo [ERROR] Could not check the database. Is postgres running? ^(docker compose ps^)
+    echo [ERROR] Could not check the database. Is accesshub-db running? ^(docker compose ps^)
 )
 pause
 exit /b %STATUS%

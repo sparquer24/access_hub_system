@@ -149,7 +149,7 @@ The `db_backup` service writes `backups/<db>_<Weekday>.dump` and `backups/<db>_m
 To restore one:
 
 ```bash
-docker compose exec -T postgres pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
+docker compose exec -T accesshub-db pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
 ```
 
 Face vectors can be rebuilt from stored photos with `access_hub/backend/scripts/reenroll_faces.py`.

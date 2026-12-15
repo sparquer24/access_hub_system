@@ -12,7 +12,7 @@ echo "======================================================="
 
 ensure_docker || exit 1
 set_compose_files
-check_ports postgres || exit 1
+check_ports accesshub-db || exit 1
 
 echo
 echo "[1/4] Building the backend image (it carries the migrations)..."
@@ -23,10 +23,10 @@ if ! docker compose "${COMPOSE_FILES[@]}" build backend; then
 fi
 
 echo
-echo "[2/4] Starting postgres..."
-if ! docker compose "${COMPOSE_FILES[@]}" up -d --wait postgres; then
+echo "[2/4] Starting accesshub-db..."
+if ! docker compose "${COMPOSE_FILES[@]}" up -d --wait accesshub-db; then
     echo
-    echo "[ERROR] postgres did not start. See: docker compose logs --tail 50 postgres"
+    echo "[ERROR] accesshub-db did not start. See: docker compose logs --tail 50 accesshub-db"
     exit 1
 fi
 

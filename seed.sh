@@ -18,10 +18,10 @@ if docker compose "${COMPOSE_FILES[@]}" ps --status running --services 2>/dev/nu
     status=$?
 else
     echo "The backend is not running; seeding from a one-off backend container."
-    check_ports postgres || exit 1
-    if ! docker compose "${COMPOSE_FILES[@]}" up -d --wait postgres; then
+    check_ports accesshub-db || exit 1
+    if ! docker compose "${COMPOSE_FILES[@]}" up -d --wait accesshub-db; then
         echo
-        echo "[ERROR] postgres did not start. See: docker compose logs --tail 50 postgres"
+        echo "[ERROR] accesshub-db did not start. See: docker compose logs --tail 50 accesshub-db"
         exit 1
     fi
     # Background jobs off: this container only seeds.
