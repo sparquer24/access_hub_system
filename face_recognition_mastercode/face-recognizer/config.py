@@ -272,3 +272,56 @@ ANTI_SPOOF_MAX_PITCH = float(os.getenv("ANTI_SPOOF_MAX_PITCH", 0.75))
 ANTI_SPOOF_MIN_SHARPNESS = float(os.getenv("ANTI_SPOOF_MIN_SHARPNESS", 20))
 # Raise an "unauthorized" alert (with the snapshot) when a spoof attempt is detected.
 ANTI_SPOOF_ALERT = os.getenv("ANTI_SPOOF_ALERT", "true").lower() == "true"
+
+
+def _float(name, default):
+    try:
+        return float(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+# ── Person tracking sessions (core/person_sessions.py) ───────────────────────
+# One session per person per camera visit, entry to confirmed exit, with a session id unique
+# across cameras and restarts. Needs the person detector (object-detector PERSON_DETECTOR_ENABLED)
+# for people whose face is never seen; without it only face tracks get sessions.
+PERSON_SESSIONS_ENABLED = os.getenv("PERSON_SESSIONS_ENABLED", "true").lower() == "true"
+# A person is confirmed after the person detector found them in this many frames over this many
+# seconds (the detector's own confidence threshold is PERSON_DETECT_CONF). At 4-5 fps, 3 frames /
+# 1 s drops single-frame false boxes and people only glimpsed at the frame edge.
+PERSON_MIN_FRAMES = int(os.getenv("PERSON_MIN_FRAMES", 3))
+PERSON_MIN_SECONDS = _float("PERSON_MIN_SECONDS", 1.0)
+# A session ends (exit confirmed) this many seconds after the person was last seen. Between
+# TRACK_MAX_AGE_SECONDS and this, they may reappear (behind a pillar, a door, another person)
+# and continue the same session. Never less than TRACK_MAX_AGE_SECONDS + 1.
+PERSON_EXIT_SECONDS = _float("PERSON_EXIT_SECONDS", 8.0)
+# Reappearing within that grace period continues the session only near the spot they were lost
+# (centre shift in box widths) and with the same look: shirt and pants colours at least
+# PERSON_REJOIN_CLOTHES_SIMILARITY alike, hair (and skin, if the face shows both times) at least
+# PERSON_REJOIN_HEAD_SIMILARITY (core/appearance.py). A new track may still be joined to the
+# session during its first PERSON_REJOIN_MAX_FRAMES frames (the person stepping out of cover).
+PERSON_REJOIN_MAX_SHIFT = _float("PERSON_REJOIN_MAX_SHIFT", 2.0)
+PERSON_REJOIN_CLOTHES_SIMILARITY = _float("PERSON_REJOIN_CLOTHES_SIMILARITY", 0.80)
+PERSON_REJOIN_HEAD_SIMILARITY = _float("PERSON_REJOIN_HEAD_SIMILARITY", 0.60)
+PERSON_REJOIN_MAX_FRAMES = int(os.getenv("PERSON_REJOIN_MAX_FRAMES", 3))
+# A person must move at least this many body widths (or change size by this factor, walking
+# toward / away from the camera) to count as a person and not an object.
+PERSON_MIN_MOVE = _float("PERSON_MIN_MOVE", 0.5)
+PERSON_MIN_GROWTH = _float("PERSON_MIN_GROWTH", 1.25)
+# Bound on sessions followed per camera (crowds); the oldest is dropped beyond it.
+PERSON_MAX_SESSIONS_PER_CAMERA = int(os.getenv("PERSON_MAX_SESSIONS_PER_CAMERA", 200))
+# "Person left without face" alert: a confirmed, moving person whose face was never usable in the
+# whole visit, after their exit was confirmed. Exactly one per session (unique in the database).
+NO_FACE_ALERTS_ENABLED = os.getenv("NO_FACE_ALERTS_ENABLED", "true").lower() == "true"
+# Sessions reported to the backend when they end: all (every confirmed person, the tracking record),
+# no_face (only those that raise the alert), off (none, so no no-face alerts either).
+PERSON_SESSION_RECORDS = os.getenv("PERSON_SESSION_RECORDS", "all").strip().lower()
+# Unknown / spoof alerts per session (each stranger their own alert, once), instead of one per
+# camera per UNKNOWN_COOLDOWN_SECONDS. false = the old per-camera cooldown.
+SESSION_UNKNOWN_ALERTS = os.getenv("SESSION_UNKNOWN_ALERTS", "true").lower() == "true"
+# ... at most this many per camera per minute (a crowd of strangers); beyond it they are sent
+# without a session and merge into the camera's open alert as extra sightings. 0 = no cap.
+SESSION_ALERTS_PER_CAMERA_MINUTE = int(os.getenv("SESSION_ALERTS_PER_CAMERA_MINUTE", 10))
+# A session alert / report the backend did not take is sent again this many times (2, 4, 8 s
+# apart). Safe: the backend keeps one alert per session and type.
+SESSION_SEND_RETRIES = int(os.getenv("SESSION_SEND_RETRIES", 3))

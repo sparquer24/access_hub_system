@@ -93,6 +93,17 @@ def record_presence_event(person_type: str, person_id: str, ts: datetime, confid
         logger.error(f"[DBClient] Failed to record {person_type} sighting for {person_id}: {e}")
 
 
+def record_person_session(payload: dict):
+    """
+    POST a finished person tracking session to /api/internal/person-session (the tracking record;
+    with outcome 'no_face' and raise_alert, also the "person left without face" alert). The backend
+    stores each session_id once, so a retry never duplicates it. Raises RetryableError when it may
+    work later.
+    """
+    if _post_once("/api/internal/person-session", payload):
+        logger.info(f"[DBClient] Session {payload.get('session_id')} recorded ({payload.get('outcome')})")
+
+
 def send_camera_logs(events):
     """POST camera log events (recognition failures) to /api/internal/cameras/logs. Never raises."""
     try:
@@ -106,12 +117,34 @@ def send_camera_logs(events):
         logger.warning(f"[DBClient] Could not send camera logs: {e}")
 
 
+class RetryableError(Exception):
+    """The backend did not take the call, but may next time (network, timeout, 5xx, 429)."""
+
+
+def _post_once(path, payload):
+    """POST; True on success, False when the backend refused it for good (4xx), RetryableError otherwise."""
+    try:
+        resp = requests.post(f"{ACCESS_HUB_URL}{path}", json=payload, headers=_HEADERS, timeout=5)
+    except Exception as e:
+        raise RetryableError(str(e)) from e
+    if resp.status_code >= 500 or resp.status_code == 429:
+        raise RetryableError(f"HTTP {resp.status_code}")
+    if resp.status_code >= 400:
+        logger.error(f"[DBClient] {path} refused ({resp.status_code}): {resp.text[:200]}")
+        return False
+    return True
+
+
 def record_visitor_alert(visitor_id: str, event_type: str, camera_floor: str, ts: datetime,
-                         camera_id: str = None, organization_id: str = None, snapshot: str = None):
+                         camera_id: str = None, organization_id: str = None, snapshot: str = None,
+                         session_id: str = None, raise_on_error: bool = False):
     """
     POST to access_hub /api/internal/visitor-alert.
     event_type: 'authorized' or 'unauthorized'
     snapshot: base64 JPEG of the person, shown as the alert's preview
+    session_id: the person's tracking session (core.person_sessions): the backend keeps one
+    alert per camera, session and alert type, so this call may be retried safely.
+    raise_on_error: raise RetryableError when it may succeed later (the caller retries).
     """
     payload = {
         "visitor_id":    visitor_id,
@@ -121,7 +154,13 @@ def record_visitor_alert(visitor_id: str, event_type: str, camera_floor: str, ts
     }
     if snapshot:
         payload["snapshot"] = snapshot
+    if session_id:
+        payload["session_id"] = session_id
     _add_scope(payload, camera_id, organization_id)
+    if raise_on_error:
+        if _post_once("/api/internal/visitor-alert", payload):
+            logger.info(f"[DBClient] VMS alert '{event_type}' recorded (session {session_id})")
+        return
     try:
         resp = requests.post(
             f"{ACCESS_HUB_URL}/api/internal/visitor-alert",

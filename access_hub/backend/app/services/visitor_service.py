@@ -458,7 +458,14 @@ class VisitorService:
         if filters.get('reviewed_only'):
             query = query.filter(AlertModel.alert_status == 'handled')
         if filters.get('alert_type'):
-            query = query.filter(AlertModel.alert_type == filters['alert_type'])
+            # One type, or several comma-separated (a category: unknown_visitor,unauthorized)
+            types = [t.strip() for t in str(filters['alert_type']).split(',') if t.strip()]
+            if types:
+                query = query.filter(AlertModel.alert_type.in_(types))
+        if filters.get('person') == 'known':
+            query = query.filter(or_(AlertModel.visitor_id.isnot(None), AlertModel.employee_id.isnot(None)))
+        elif filters.get('person') == 'unknown':
+            query = query.filter(AlertModel.visitor_id.is_(None), AlertModel.employee_id.is_(None))
         if filters.get('camera_id'):
             query = query.filter(AlertModel.camera_id == filters['camera_id'])
         if filters.get('date_from'):
