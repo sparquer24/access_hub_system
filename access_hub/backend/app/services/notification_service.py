@@ -17,6 +17,7 @@ from ..models import (
     Shift,
 )
 from ..utils.org_time import org_now
+from ..utils.modules import active_org_id
 
 
 class NotificationService:
@@ -27,6 +28,8 @@ class NotificationService:
         """
         Create a notification record in DB and broadcast via SocketIO.
         """
+        if not active_org_id(organization_id):
+            return None
         notif = Notification(
             id=str(uuid.uuid4()),
             organization_id=organization_id,
@@ -47,8 +50,8 @@ class NotificationService:
             payload = notif.to_dict()
             if user_id:
                 socketio.emit('new_notification', payload, room=f'user_{user_id}')
-            socketio.emit('new_notification', payload, room=f'org_{organization_id}')
-            socketio.emit('new_notification', payload, room=f'alerts_{organization_id}')
+            else:
+                socketio.emit('new_notification', payload, room=f'org_{organization_id}')
         except Exception:
             pass
 
@@ -74,15 +77,14 @@ class NotificationService:
             return []
         rows = Notification.query.filter(
             Notification.organization_id == organization_id,
-            Notification.is_read == False,  # noqa: E712
             Notification.data['alert_id'].as_string() == str(alert_id),
         ).all()
-        if not rows:
-            return []
         now = datetime.utcnow()
         for n in rows:
-            n.is_read = True
-            n.read_at = now
+            if not n.is_read:
+                n.is_read = True
+                n.read_at = now
+        # Commit the review and its bell state together, even for already-read alerts.
         db.session.commit()
         ids = [n.id for n in rows]
         try:
@@ -371,9 +373,9 @@ class NotificationService:
         return query
 
     @staticmethod
-    def mark_as_read(notification_id, user_id=None):
+    def mark_as_read(notification_id, user_id, organization_id):
         """Mark single notification as read."""
-        notif = Notification.query.filter_by(id=notification_id).first()
+        notif = NotificationService.list_notifications(user_id, organization_id).filter_by(id=notification_id).first()
         if notif:
             notif.is_read = True
             notif.read_at = datetime.utcnow()

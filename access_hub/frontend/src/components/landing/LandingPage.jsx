@@ -3,8 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight, Check, ScanFace, Video, UserPlus, BarChart3,
   Building2, Lock, BellRing, Car, ShieldCheck, Heart, GraduationCap,
-  Factory, Menu, X, Plus, Quote, Users,
-  Store, Landmark, CalendarDays, Ticket,
+  Factory, Menu, X, Plus, Quote, Store, Landmark, CalendarDays, Ticket,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import BrandLogo from '../brand/BrandMark';

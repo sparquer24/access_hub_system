@@ -12,6 +12,10 @@ Server -> client
 One background loop serves every watched camera: it keeps the camera's watch key alive
 (so the recognizer keeps publishing) and emits each new frame once to the camera's room,
 whatever the number of viewers.
+
+With several backend workers (BACKEND_WORKERS > 1) every worker runs this loop for the viewers
+connected to it, and emits to those socket ids instead of the room: a room spans all workers
+through the message queue, so two workers watching the same camera would each send it a frame.
 """
 import threading
 import time
@@ -26,6 +30,7 @@ from ..services.camera_service import CameraService
 from .socket_auth import user_from_token, is_super_admin, assert_socket_org_access
 from ..services.live_view_service import LiveViewService
 from ..utils.exceptions import NotFoundError
+from ..utils.scaling import multi_worker
 
 # How often the loop looks for a new frame (the pipeline publishes at most ~5 fps)
 POLL_SECONDS = 0.05
@@ -44,13 +49,24 @@ def _room(camera_id):
     return f'live_{camera_id}'
 
 
+def _deliver(camera_id, payload):
+    """Send a frame to this worker's viewers of the camera."""
+    if not multi_worker():
+        socketio.emit('live_view_frame', payload, to=_room(camera_id))
+        return
+    with _lock:
+        sids = list(_viewers.get(camera_id, ()))
+    for sid in sids:
+        socketio.emit('live_view_frame', payload, to=sid)
+
+
 def _settings_of(camera):
     """The camera fields the live view needs, detached from the database session."""
     return SimpleNamespace(
         id=camera.id,
         organization_id=camera.organization_id,
         # A disabled camera shows no frames, like the REST endpoint
-        live_view_enabled=camera.live_view_enabled and camera.is_active,
+        live_view_enabled=camera.live_view_enabled and camera.is_active and camera.organization.is_active,
         face_overlay_enabled=camera.face_overlay_enabled,
         overlay_show_names=camera.overlay_show_names,
         overlay_show_confidence=camera.overlay_show_confidence,
@@ -179,7 +195,7 @@ def _run(app):
                     state = (meta['ts'] if meta else None, tuple(vars(camera).values()))
                     if sent.get(camera_id) != state:
                         sent[camera_id] = state
-                        socketio.emit('live_view_frame', _payload(camera, meta, jpeg), to=_room(camera_id))
+                        _deliver(camera_id, _payload(camera, meta, jpeg))
                 except NotFoundError:
                     # Camera deleted while open: viewers keep the last frame, the loop lets go
                     with _lock:

@@ -18,8 +18,8 @@ const STALE_SECONDS = 3;
 const RECENT_LIMIT = 15;
 
 // spoof: a face shown on a phone / screen / photo; verifying: tracked, identity not confirmed yet
-const COLORS = { known: '#16a34a', unknown: '#f59e0b', spoof: '#dc2626', verifying: '#3b82f6' };
-const STATUS_LABELS = { unknown: 'Unknown', spoof: 'Spoof (photo/screen)', verifying: 'Verifying…' };
+const COLORS = { known: '#16a34a', unknown: '#f59e0b', spoof: '#dc2626', verifying: '#3b82f6', unverified: '#d97706' };
+const STATUS_LABELS = { unknown: 'Unknown', spoof: 'Spoof (photo/screen)', verifying: 'Verifying…', unverified: 'Person · face unclear' };
 
 const isBrowserPlayable = (url) => /^https?:\/\//i.test(url || '');
 
@@ -477,11 +477,11 @@ const CameraLiveView = ({ camera, open, onClose }) => {
               ) : !settings.face_overlay_enabled ? (
                 <p className="text-xs text-ink-500">Face overlay is turned off for this camera.</p>
               ) : currentFaces.length === 0 ? (
-                <p className="text-xs text-ink-500">No faces detected.</p>
+                <p className="text-xs text-ink-500">No people detected.</p>
               ) : (
                 <>
                   <p className="text-sm text-ink-700 mb-2">
-                    {currentFaces.length} face{currentFaces.length > 1 ? 's' : ''} · {knownCount} recognised
+                    {currentFaces.length} {currentFaces.length === 1 ? 'person' : 'people'} · {knownCount} recognised
                   </p>
                   <ul className="space-y-1.5">
                     {currentFaces.map((f, i) => (

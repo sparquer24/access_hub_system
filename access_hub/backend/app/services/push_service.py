@@ -97,7 +97,9 @@ def save_subscription(user, sub, organization_id=None, user_agent=None):
         raise PushError('Desktop alerts are for organization admins and super admins')
     endpoint, p256dh, auth = _clean_subscription(sub)
 
-    row = PushSubscription.query.filter_by(endpoint=endpoint).first()
+    # The same browser can sign in under a different tenant. Only the exact
+    # endpoint is rebound, and no prior subscriber details go to the browser.
+    row = PushSubscription.query.execution_options(rebind_browser=True).filter_by(endpoint=endpoint).first()
     if role == SUPER_ADMIN:
         if organization_id:
             if not db.session.get(Organization, str(organization_id)):
@@ -191,6 +193,8 @@ def send_alert(notification):
     created = notification.created_at or datetime.utcnow()
     messages = []
     for sub in subs:
+        if notification.user_id and sub.user_id != notification.user_id:
+            continue
         role = (sub.user.role.name if sub.user and sub.user.role else '').lower()
         payload = {
             'title': title,

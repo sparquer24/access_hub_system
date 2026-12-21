@@ -47,10 +47,25 @@ class FaceEmbedder:
         blob = cv2.dnn.blobFromImages(
             faces_bgr, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True
         )
+        return self._embed_batch(blob)
+
+    def _embed_batch(self, blob):
+        """Split failed or truncated batches without shifting identities between boxes."""
         try:
             outputs = self.session.run([self.output_name], {self.input_name: blob})
-            return np.asarray(outputs[0], dtype=np.float32)
+            vectors = np.asarray(outputs[0], dtype=np.float32)
+            if vectors.shape != (len(blob), 512):
+                raise ValueError(f"Expected {len(blob)} face vectors, received shape {vectors.shape}")
+            return vectors
         except Exception as e:
+            if len(blob) > 1:
+                middle = len(blob) // 2
+                logger.warning(f"Retrying {len(blob)} faces in smaller batches: {e}")
+                left = self._embed_batch(blob[:middle])
+                right = self._embed_batch(blob[middle:])
+                if left is None or right is None:
+                    return None
+                return np.concatenate((left, right))
             logger.error(f"Failed to extract embeddings from arc.onnx: {e}")
             return None
 

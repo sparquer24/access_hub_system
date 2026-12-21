@@ -108,7 +108,8 @@ def landmarks_for(box_xyxy):
 
 
 def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_rate=0.0, person_boxes=True,
-             person_miss_rate=0.0, seed=3, ts0=1717000000.0, noise=(0.035, 0.07), camera="cam-1"):
+             person_miss_rate=0.0, seed=3, ts0=1717000000.0, noise=(0.035, 0.07), camera="cam-1",
+             crowd_mode=False, visitors=False):
     """
     Run `people` through `proc` (a FaceProcessor with mocked models) and score the outcome.
     Faces hidden more than 30% behind a closer face (larger / lower in the frame) are not
@@ -155,7 +156,7 @@ def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_
             score, pid = scored[0]
             second = scored[1][0] if len(scored) > 1 else None
             results.append({"match_found": True, "score": score, "second_score": second,
-                            "payload": {"employee_id": f"p{pid}"}})
+                            "payload": {"visitor_id" if visitors else "employee_id": f"p{pid}"}})
         return results
 
     proc.aligner = MagicMock()
@@ -164,8 +165,11 @@ def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_
     proc.embedder.get_embeddings.side_effect = embed
     first_visible = {}
 
-    with patch.object(fp_module, "search_qdrant_batch_AMS", side_effect=search), \
-         patch.object(fp_module, "search_qdrant_batch", side_effect=lambda e, org=None: [None] * len(e)), \
+    def empty(e, org=None):
+        return [None] * len(e)
+
+    with patch.object(fp_module, "search_qdrant_batch_AMS", side_effect=empty if visitors else search), \
+         patch.object(fp_module, "search_qdrant_batch", side_effect=search if visitors else empty), \
          patch.object(fp_module.qdrant_client, "last_error", return_value=None), \
          patch.object(fp_module, "record_visitor_alert") as rva, \
          patch.object(fp_module, "record_attendance_event") as rae, \
@@ -194,10 +198,13 @@ def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_
             frame_gt["faces"] = [(pid, _xyxy(f)) for pid, f in seen]
             frame_gt["aligned"] = 0
             meta = {**frame_meta({}, f"AMS_A_01_entry_{ts0 + t}"), "camera_key": camera, "camera_id": camera,
-                    "organization_id": "org-1", "direction": "CHECK_IN"}
+                    "organization_id": "org-1", "direction": "CHECK_IN", "crowd_mode": crowd_mode}
             if person_boxes:
                 meta["person_bboxes"] = [[int(v) for v in b] for _, b in bodies if rng.random() >= person_miss_rate]
-            calls_before = len(rae.call_args_list)
+            if visitors:
+                meta["project_name"] = "VMS"
+            sender = rva if visitors else rae
+            calls_before = len(sender.call_args_list)
             results = proc.process_faces("img", image, [list(f) for _, f in seen], meta)
             m.frames += 1
             m.faces += len(seen)
@@ -207,18 +214,18 @@ def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_
                 tid = r.get("track_id")
                 if tid is not None:
                     m.track_people.setdefault(tid, set()).add(pid)
-                if r.get("status") == "recognized":
-                    shown = r.get("employee_id")
+                if r.get("status") in ("recognized", "authorised"):
+                    shown = r.get("aadhar" if visitors else "employee_id")
                     if shown == f"p{pid}":
                         if pid not in m.recognised:
                             m.recognised.add(pid)
                             m.first_recognised[pid] = t - first_visible[pid]
                     else:
                         m.wrong_name_frames += 1
-                if r.get("event_recorded") and r.get("status") == "recognized" and r.get("employee_id") != f"p{pid}":
-                    m.wrong_events.append((pid, r.get("employee_id")))
-            for call in rae.call_args_list[calls_before:]:
-                m.events.append(call.kwargs["employee_id"])
+                    if r.get("event_recorded") and shown != f"p{pid}":
+                        m.wrong_events.append((pid, shown))
+            for call in sender.call_args_list[calls_before:]:
+                m.events.append(call.kwargs["visitor_id" if visitors else "employee_id"])
 
             # Named boxes of people whose face is not seen (turned away, hidden): right person?
             for item in meta.get("_live_body_results", []):
@@ -241,7 +248,7 @@ def simulate(proc, fp_module, frame_meta, people, *, fps=5.0, seconds=8.0, miss_
                     m.wrong_body_detail.append((round(t, 2), best[0], item.get("person_id"), item.get("track_id"),
                                                 bool(item.get("held"))))
         proc.flush_events(force=True)
-        m.unknown_alerts = rva.call_count
+        m.unknown_alerts = sum(c.kwargs.get('visitor_id') == 'unknown' for c in rva.call_args_list)
     m.enrolled = {p.pid for p in people if p.enrolled}
     m.by_pid = by_pid
     return m

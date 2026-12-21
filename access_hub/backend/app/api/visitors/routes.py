@@ -626,6 +626,36 @@ def get_active_visitors(org_id):
 
 
 
+@bp.route('/<org_id>/visitors/alerts/cleanup', methods=['POST'])
+@jwt_required()
+def clear_reviewed_photos(org_id):
+    """Only remove explicitly selected, reviewed alert photos. Keep the audit trail."""
+    from ...models import Alert
+    from ...models.audit_log import AuditLog
+    from ...utils.helpers import current_role_name
+
+    assert_org_access(org_id)
+    if current_role_name() not in ('org_admin', 'super_admin'):
+        return error_response('Administrator access required', 403)
+    body = request.get_json(silent=True)
+    ids = body.get('ids') if isinstance(body, dict) else None
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 50
+            or not all(isinstance(i, str) and 0 < len(i) <= 36 for i in ids)):
+        return error_response('Select up to 50 reviewed photos', 400)
+    eligible = Alert.query.filter(
+        Alert.organization_id == org_id, Alert.id.in_(ids),
+        Alert.alert_status == 'handled', Alert.annotated_image_base64.isnot(None))
+    removed = eligible.update({Alert.annotated_image_base64: None}, synchronize_session=False)
+    if removed != len(set(ids)):
+        db.session.rollback()
+        return error_response('Selection changed. Refresh and select reviewed photos again.', 409)
+    db.session.add(AuditLog(user_id=get_jwt_identity(), organization_id=org_id,
+                            action='delete_alert_photos', entity_type='organizations', entity_id=org_id,
+                            new_values={'alert_ids': sorted(set(ids)), 'removed': removed}))
+    db.session.commit()
+    return success_response({'removed': removed}, 200)
+
+
 @bp.route('/<org_id>/visitors/alerts', methods=['GET'])
 
 @jwt_required()
@@ -769,6 +799,22 @@ def get_alerts(org_id):
         if request.args.get('alert_type'):
 
             filters['alert_type'] = request.args.get('alert_type')
+        if request.args.get('alert_types'):
+            filters['alert_types'] = request.args['alert_types'].split(',')
+        filters['q'] = request.args.get('q', '').strip()
+        if len(filters['q']) > 120:
+            return error_response('Search is limited to 120 characters', 400)
+        if request.args.get('org_from') or request.args.get('org_to'):
+            from ...services.floor_log_service import FloorLogService
+            try:
+                first, last = [datetime.strptime(request.args[k], '%Y-%m-%d').date()
+                               if request.args.get(k) else None for k in ('org_from', 'org_to')]
+                if first and last and first > last:
+                    return error_response('Start date must precede or equal end date', 400)
+                filters['start_utc'], filters['end_utc'] = FloorLogService._local_day_bounds_utc(
+                    org_id, first, last)
+            except (ValueError, OverflowError):
+                return error_response('Invalid organization date range', 400)
 
         
 
@@ -844,12 +890,12 @@ def get_alerts(org_id):
         visitors = {
             v.id: v for v in OrganizationVisitor.query
             .with_entities(OrganizationVisitor.id, OrganizationVisitor.name, OrganizationVisitor.phone)
-            .filter(OrganizationVisitor.id.in_(visitor_ids)).all()
+            .filter(OrganizationVisitor.organization_id == org_id, OrganizationVisitor.id.in_(visitor_ids)).all()
         } if visitor_ids else {}
         employee_ids = {a.employee_id for a in alerts if getattr(a, 'employee_id', None)}
         employee_names = dict(
             Employee.query.with_entities(Employee.id, Employee.full_name)
-            .filter(Employee.id.in_(employee_ids)).all()
+            .filter(Employee.organization_id == org_id, Employee.id.in_(employee_ids)).all()
         ) if employee_ids else {}
         if include_images:
             with_image = {a.id for a in alerts if a.annotated_image_base64}
@@ -911,7 +957,9 @@ def get_alerts(org_id):
                 item['annotated_image_base64'] = alert.annotated_image_base64
             alert_data.append(item)
 
+        from ...utils.org_time import org_zone
         return success_response({
+            'timezone': str(org_zone(org_id)),
             'alerts': alert_data,
             'total': total,
             'limit': filters['limit'],

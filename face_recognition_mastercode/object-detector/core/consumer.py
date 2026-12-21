@@ -3,13 +3,14 @@ import time
 from collections import namedtuple
 from contextlib import nullcontext
 from pika import BasicProperties  # type: ignore
-from config import (RABBITMQ_HOST, RABBITMQ_PORT, INPUT_QUEUE, OUTPUT_QUEUE, PREFETCH_COUNT,
+from config import (RABBITMQ_HOST, RABBITMQ_PORT, INPUT_QUEUE, OUTPUT_QUEUE, PREFETCH_COUNT, RECOGNIZER_SHARDS,
                     BATCH_SIZE, BATCH_WAIT_SECONDS, MAX_FRAME_AGE_SECONDS, LATEST_FRAME_WINS, CPU_MODEL_BATCH,
                     FILTER_FACES_BY_PERSON, CLOSEUP_FACE_FRACTION)
 from services.detector import ObjectDetector
 from utils.frame_codec import decode_frame
 from utils.logger import setup_logger
 from utils.rabbitmq_utils import connect_to_rabbitmq
+from utils.sharding import output_queue, output_queues
 from utils.stage_metrics import StageMetrics, frame_age_seconds
 
 logger = setup_logger("ObjectDetector")
@@ -29,7 +30,8 @@ class FrameConsumer:
         self.watchdog = watchdog
         self.detector = ObjectDetector()
         self.detector.warmup()  # before connecting: no frames are held while it runs
-        self.connection, self.channel = connect_to_rabbitmq(RABBITMQ_HOST, RABBITMQ_PORT, [INPUT_QUEUE, OUTPUT_QUEUE])
+        self.connection, self.channel = connect_to_rabbitmq(
+            RABBITMQ_HOST, RABBITMQ_PORT, [INPUT_QUEUE, *output_queues(OUTPUT_QUEUE, RECOGNIZER_SHARDS)])
         self.metrics = StageMetrics("detector")
         self._last_served = {}   # camera -> monotonic time it last got a model call (round-robin)
         self._slow_warned_at = float("-inf")
@@ -224,16 +226,36 @@ class FrameConsumer:
         return kept
 
     def _detect_and_publish(self, jobs):
+        # Group by processing settings, keeping each frame with its own camera metadata.
+        groups = {}
+        for job in jobs:
+            settings = (job[1].get('high_mount') == 1 or job[1].get('crowd_mode') == 1,
+                        job[1].get('person_evidence') == 1)
+            groups.setdefault(settings, []).append(job)
+        if len(groups) != 1:
+            for group in groups.values():
+                self._detect_and_publish(group)
+            return
+        high, evidence = next(iter(groups))
+        options = {'high_mount': True} if high else {}
         started = time.perf_counter()
-        person_detector_active = getattr(self.detector, "person_model", None) is not None
+        if evidence:
+            self.detector.ensure_person_model()
+        person_detector_active = (getattr(self.detector, "person_model", None) is not None
+                                  and (evidence or getattr(self.detector, "person_default", True)))
         try:
             frames = [job[5] for job in jobs]
-            all_bboxes = self.detector.detect_batch(frames)
-            all_person_bboxes = (
-                self.detector.detect_persons_batch(frames)
-                if person_detector_active and hasattr(self.detector, "detect_persons_batch")
-                else None
-            )
+            all_bboxes = self.detector.detect_batch(frames, **options)
+            try:
+                all_person_bboxes = (
+                    self.detector.detect_persons_batch(frames, **options)
+                    if person_detector_active and hasattr(self.detector, "detect_persons_batch")
+                    else None
+                )
+            except Exception as error:
+                # Preserve every detected face if the independent body model fails.
+                logger.warning(f"Person detection failed, forwarding face detections: {error}")
+                all_person_bboxes = None
             if not isinstance(all_person_bboxes, list) or len(all_person_bboxes) != len(jobs):
                 person_detector_active = False
                 all_person_bboxes = [[] for _ in jobs]
@@ -253,7 +275,7 @@ class FrameConsumer:
             jobs, all_bboxes, all_person_bboxes
         ):
             try:
-                if person_detector_active:
+                if person_detector_active and not high:
                     bboxes = self._filter_faces_by_persons(frame, bboxes, person_bboxes)
                 out_headers = {
                     **{k: v for k, v in headers.items() if k != "filenames"},
@@ -269,7 +291,8 @@ class FrameConsumer:
                 # Publish to the output rabbitmq; the encoded body is forwarded unchanged
                 self.channel.basic_publish(
                     exchange='',
-                    routing_key=OUTPUT_QUEUE,
+                    # One camera always goes to the same recognizer (see utils/sharding.py)
+                    routing_key=output_queue(OUTPUT_QUEUE, job.camera, RECOGNIZER_SHARDS),
                     body=body,
                     properties=BasicProperties(
                         delivery_mode=1,  # transient: live frames needn't be written to disk

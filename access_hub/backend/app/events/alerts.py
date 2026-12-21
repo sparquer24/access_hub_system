@@ -8,7 +8,7 @@ notifications and visitor movements, so joining one needs the user's access toke
 Ack and 'joined' / 'subscribed' on success; 'error' {message} when refused.
 """
 from flask import request
-from flask_socketio import emit, join_room, leave_room
+from flask_socketio import emit, join_room, leave_room, rooms
 from ..extensions import socketio
 from .socket_auth import user_from_token, assert_socket_org_access
 
@@ -28,6 +28,11 @@ def _authorized_org(data):
         assert_socket_org_access(user, org_id)
     except PermissionError as e:
         return None, str(e)
+    # Personal messages must only reach the authenticated recipient.
+    for room in rooms():
+        if room.startswith('user_') and room != f'user_{user.id}':
+            leave_room(room)
+    join_room(f'user_{user.id}')
     return str(org_id), None
 
 
@@ -172,6 +177,7 @@ def emit_alert_handled(alert):
     }
     
     # Emit to all clients in the organization's alert room
+    socketio.emit('alert_handled', alert_data, room=f'org_{org_id}')
     socketio.emit('alert_handled', alert_data, room=f'alerts_{org_id}')
     print(f'Emitted alert handled {alert.id} to organization {org_id}')
 

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Modal, Form, Input, InputNumber, TimePicker, DatePicker, Switch, Checkbox, Select, Tabs, Tag } from 'antd';
+import { Modal, Form, Input, InputNumber, TimePicker, DatePicker, Switch, Checkbox, Select, Tag } from 'antd';
 import moment from 'moment';
-import { Edit, Trash2, Plus, Calendar, Clock, Moon, Sun, AlertCircle } from 'lucide-react';
+import { Edit, Trash2, Plus, Calendar, Clock, Moon } from 'lucide-react';
 import { shiftsService, holidaysService } from '../../../services/organizationsService';
 import Loader from '../../common/Loader';
 import { useToast } from '../../../contexts/ToastContext';

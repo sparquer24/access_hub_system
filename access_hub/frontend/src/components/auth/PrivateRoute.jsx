@@ -1,10 +1,11 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { getRoleKey } from '../../utils/dashboardRoute';
 import Loader from '../common/Loader';
 
 const PrivateRoute = ({ children }) => {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -20,6 +21,16 @@ const PrivateRoute = ({ children }) => {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (['org_admin', 'admin'].includes(getRoleKey(user))) {
+    const id = user?.organization_id || user?.organization?.id;
+    if (!id) return <Navigate to="/unauthorized" replace />;
+    const home = `/admin-panel/organizations/${id}`;
+    const path = location.pathname;
+    const ownPage = path === home || path.startsWith(`${home}/`);
+    if (!ownPage || /^\/edit\/?$/i.test(path.slice(home.length))) {
+      return <Navigate to={home} replace />;
+    }
+  }
   return children;
 };
 

@@ -4,6 +4,7 @@ from sqlalchemy import func, and_, or_, distinct, case, desc, text
 from ..extensions import db
 from ..models import OrganizationVisitor, AttendanceRecord, Employee, Shift, VisitorHistoryDetails, Image, VisitorMovementLog, Location
 from ..events import emit_alert_handled
+from .person_search import person_match
 from ..utils.exceptions import NotFoundError, ConflictError
 import uuid
 from flask import current_app
@@ -422,7 +423,7 @@ class VisitorService:
             query = VisitorService._alerts_query(organization_id, filters)
             if not filters.get('include_images', True):
                 query = query.options(defer(AlertModel.annotated_image_base64))
-            query = query.order_by(AlertModel.alert_time.desc())
+            query = query.order_by(AlertModel.alert_time.desc(), AlertModel.id.desc())
             return query.offset(filters.get('offset', 0)).limit(filters.get('limit', 50)).all()
         except Exception:
             current_app.logger.exception('Failed to get visitor alerts')
@@ -442,6 +443,8 @@ class VisitorService:
         from ..models.alerts import Alert as AlertModel
 
         query = db.session.query(AlertModel).filter(AlertModel.organization_id == organization_id)
+        if filters.get('q'):
+            query = query.filter(person_match(AlertModel, organization_id, filters['q']))
 
         exclude = filters.get('exclude_types', ('authorized', 'authorised'))
         if exclude:
@@ -459,6 +462,12 @@ class VisitorService:
             query = query.filter(AlertModel.alert_status == 'handled')
         if filters.get('alert_type'):
             query = query.filter(AlertModel.alert_type == filters['alert_type'])
+        if filters.get('alert_types'):
+            query = query.filter(AlertModel.alert_type.in_(filters['alert_types']))
+        if filters.get('start_utc'):
+            query = query.filter(AlertModel.alert_time >= filters['start_utc'])
+        if filters.get('end_utc'):
+            query = query.filter(AlertModel.alert_time < filters['end_utc'])
         if filters.get('camera_id'):
             query = query.filter(AlertModel.camera_id == filters['camera_id'])
         if filters.get('date_from'):
@@ -499,21 +508,14 @@ class VisitorService:
             alert.alert_status = "handled"
             alert.handled_by = str(user_id) if user_id is not None else None
             alert.handled_at = datetime.utcnow()
-            db.session.commit()
+            from .notification_service import NotificationService
+            NotificationService.mark_alert_notifications_read(organization_id, alert.id)
 
             # Best-effort realtime update to connected clients
             try:
                 emit_alert_handled(alert)
             except Exception:
                 current_app.logger.exception("Failed to emit alert_handled websocket event")
-
-            # Reviewed: its bell notifications are done too (bell count matches the Alerts panel)
-            try:
-                from .notification_service import NotificationService
-                NotificationService.mark_alert_notifications_read(organization_id, alert.id)
-            except Exception:
-                db.session.rollback()
-                current_app.logger.exception("Failed to clear the alert's notifications")
 
             return alert
         except ValueError:

@@ -67,14 +67,22 @@ class ObjectDetector:
             self.uses_gpu if PERSON_DETECTOR_ENABLED == "auto"
             else str(PERSON_DETECTOR_ENABLED).lower() == "true"
         )
+        self.person_default = person_enabled
+        self.person_load_attempted = False
         if person_enabled:
-            person_src = PERSON_MODEL_PATH if os.path.exists(PERSON_MODEL_PATH) else PERSON_MODEL_NAME
-            try:
-                logger.info(f"Loading person detector from {person_src} (imgsz {PERSON_DETECT_IMGSZ}, {device})")
-                self.person_model = YOLO(person_src)
-            except Exception as e:
-                logger.warning(f"Person detector unavailable ({e}); continuing with face-only detection")
-                self.person_model = None
+            self.ensure_person_model()
+
+    def ensure_person_model(self):
+        """Auto mode on CPU loads the model only if a camera requests person evidence."""
+        if self.person_load_attempted or PERSON_DETECTOR_ENABLED not in ('true', 'auto'):
+            return
+        self.person_load_attempted = True
+        person_src = PERSON_MODEL_PATH if os.path.exists(PERSON_MODEL_PATH) else PERSON_MODEL_NAME
+        try:
+            logger.info(f"Loading person detector from {person_src} on {self.device}")
+            self.person_model = YOLO(person_src)
+        except Exception as e:
+            logger.error(f"Person evidence unavailable ({e}); continuing with face-only detection")
 
     @property
     def uses_gpu(self):
@@ -110,7 +118,7 @@ class ObjectDetector:
         """
         return self.detect_batch([frame])[0]
 
-    def detect_batch(self, frames):
+    def detect_batch(self, frames, high_mount=False):
         """
         Runs the model once over several frames (one GPU pass instead of one per frame).
         Returns one bounding-box list per frame, in the same order, as detect() does.
@@ -126,17 +134,20 @@ class ObjectDetector:
             frames[0] if len(frames) == 1 else list(frames),
             device="cuda" if use_cuda else "cpu",
             conf=FACE_DETECT_CONF,
-            imgsz=DETECT_IMGSZ,
+            imgsz=max(960, DETECT_IMGSZ) if high_mount else DETECT_IMGSZ,
             half=use_cuda,
             verbose=False,
         ) or []
 
+        if len(frames) > 1 and len(results) != len(frames):
+            # No reliable way to map a shortened batch back to its cameras.
+            return [self.detect_batch([frame], high_mount=high_mount)[0] for frame in frames]
         return [
             self._boxes(frame, results[i] if i < len(results) else None)
             for i, frame in enumerate(frames)
         ]
 
-    def detect_persons_batch(self, frames):
+    def detect_persons_batch(self, frames, high_mount=False):
         """
         Runs the person detector (COCO class 0) over a batch of frames.
         Returns one list of [x1, y1, x2, y2] boxes per frame.
@@ -151,7 +162,7 @@ class ObjectDetector:
             device="cuda" if use_cuda else "cpu",
             classes=[0],
             conf=PERSON_DETECT_CONF,
-            imgsz=PERSON_DETECT_IMGSZ,
+            imgsz=max(640, PERSON_DETECT_IMGSZ) if high_mount else PERSON_DETECT_IMGSZ,
             half=use_cuda,
             verbose=False,
         ) or []

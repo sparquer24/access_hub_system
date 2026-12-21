@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { message } from 'antd';
 import { employeesService } from '../../services/organizationsService';
-import { Users, TrendingUp, CheckCircle, Clock, Briefcase, Building2, Mail, CalendarDays, RefreshCw, Search, User, Users as LuUsers, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Users, TrendingUp, CheckCircle, Clock, Briefcase, Building2, Mail, CalendarDays, RefreshCw, Search, User, Users as ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 
 const EmployeesList = () => {
@@ -26,7 +26,7 @@ const EmployeesList = () => {
     employmentTypes: {},
     newThisMonth: 0,
   });
-  const [statsLoading, setStatsLoading] = useState(true);
+  const [, setStatsLoading] = useState(true);
 
   const fetchOverviewStats = useCallback(async () => {
     try {

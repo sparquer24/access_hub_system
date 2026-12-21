@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import UpiPayment, { PaymentReceipt } from './UpiPayment';
 import PassCard from './PassCard';
 import RegistrationForm from './RegistrationForm';

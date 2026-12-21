@@ -9,7 +9,7 @@ const Layout = ({ children }) => {
   const location = useLocation();
   const isKiosk = location.pathname.startsWith('/kiosk');
 
-  if (isKiosk) {
+  if (isKiosk || location.pathname === '/onboard') {
     return <main className="min-h-screen flex flex-col">{children}</main>;
   }
 

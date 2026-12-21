@@ -102,7 +102,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
-      # CLI tools (incl. the healthcheck) start their own Erlang VM; 2 schedulers is plenty.
+      # Limit the schedulers used by RabbitMQ CLI tools.
       RABBITMQ_CTL_ERL_ARGS: "+S 2:2"
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${RABBITMQ_HOST_PORT:-5672}:5672"       # AMQP
@@ -111,8 +111,9 @@ services:
       - accesshub_net
     restart: unless-stopped
     healthcheck:
-      # Each check starts a CLI VM, so check often only while starting up.
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Wait for AMQP and the policies API. Running the Erlang CLI as root
+      # during first boot can create .erlang.cookie before the broker does.
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/5672; exec 4<>/dev/tcp/127.0.0.1/15672"]
       start_period: 120s
       start_interval: 3s
       interval: 30s
@@ -189,6 +190,16 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-dev}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      ONBOARDING_SMTP_HOST: ${ONBOARDING_SMTP_HOST:-}
+      ONBOARDING_SMTP_PORT: ${ONBOARDING_SMTP_PORT:-587}
+      ONBOARDING_SMTP_USER: ${ONBOARDING_SMTP_USER:-}
+      ONBOARDING_SMTP_PASSWORD: ${ONBOARDING_SMTP_PASSWORD:-}
+      ONBOARDING_SMTP_FROM: ${ONBOARDING_SMTP_FROM:-}
+      # Employee onboarding data is deleted after these many days (0 = keep): invitations that were never
+      # finished (after the link expired), and, after approval, documents + answers and attendance face photos
+      ONBOARDING_ABANDONED_DAYS: "${ONBOARDING_ABANDONED_DAYS:-30}"
+      ONBOARDING_DOCUMENT_DAYS: "${ONBOARDING_DOCUMENT_DAYS:-90}"
+      ONBOARDING_FACE_DAYS: "${ONBOARDING_FACE_DAYS:-90}"
       DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@accesshub-db:5432/${POSTGRES_DB:-access_hub}
       POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@accesshub-db:5432/${POSTGRES_DB:-access_hub}
       REDIS_URL: redis://redis:6379/0
@@ -199,6 +210,17 @@ services:
       LIVE_VIEW_REDIS_URL: redis://redis:6379/2
       CAMERA_STATE_REDIS_URL: redis://redis:6379/2
       CAMERA_LOG_RETENTION_DAYS: "${CAMERA_LOG_RETENTION_DAYS:-30}"
+      # Event snapshots (photos) are deleted after this many days; 0 keeps them forever
+      SNAPSHOT_RETENTION_DAYS: "${SNAPSHOT_RETENTION_DAYS:-0}"
+      SNAPSHOT_FORMAT: "${SNAPSHOT_FORMAT:-webp}"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-20}"
+      DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-20}"
+      # gunicorn workers. 1 = today's behaviour. More workers share Socket.IO events through Redis
+      # (db 3) and elect one leader for the alert bridge and the background sweeps. Each worker
+      # keeps its own database pool: keep workers x (DB_POOL_SIZE + DB_MAX_OVERFLOW) below
+      # Postgres max_connections (100 by default).
+      GUNICORN_WORKERS: "${BACKEND_WORKERS:-1}"
+      SOCKETIO_REDIS_URL: redis://redis:6379/3
       # Browser origins: local/LAN, SERVER_NAME and DOCS_SERVER_NAME always, plus
       # CORS_ORIGINS (comma-separated)
       SERVER_NAME: "${SERVER_NAME:-localhost}"
@@ -346,7 +368,7 @@ services:
       - "content-type: application/json"
       - http://rabbitmq:15672/api/policies/%2F/live-frames
       - -d
-      - '{"pattern": "^(frames_queue|object_detection)$$", "apply-to": "queues", "priority": 0, "definition": {"max-length": ${FRAME_QUEUE_MAX_LENGTH:-30}, "message-ttl": ${FRAME_QUEUE_TTL_MS:-1500}, "overflow": "drop-head"}}'
+      - '{"pattern": "^(frames_queue|object_detection(_[0-9]+)?)$$", "apply-to": "queues", "priority": 0, "definition": {"max-length": ${FRAME_QUEUE_MAX_LENGTH:-30}, "message-ttl": ${FRAME_QUEUE_TTL_MS:-1500}, "overflow": "drop-head"}}'
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -379,6 +401,8 @@ services:
       MOTION_HOLD_SECONDS: "${MOTION_HOLD_SECONDS:-2}"
       # Optional comma-separated organization ids: run only these organizations' cameras
       CAMERA_ORGANIZATION_IDS: "${CAMERA_ORGANIZATION_IDS:-}"
+      # Cameras that appear together start this many seconds apart (150 cameras = ~40 s)
+      CAMERA_START_STAGGER_SECONDS: "${CAMERA_START_STAGGER_SECONDS:-0.25}"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -394,6 +418,8 @@ services:
     build:
       context: ./face_recognition_mastercode
       dockerfile: object-detector/Dockerfile
+      args:
+        BASE_IMAGE: ${DETECTOR_BASE_IMAGE:-python:3.10-slim}
     deploy:
       replicas: ${DETECTOR_REPLICAS:-1}
       resources:
@@ -406,6 +432,9 @@ services:
       <<: *rabbitmq-auth
       INPUT_QUEUE: frames_queue
       OUTPUT_QUEUE: object_detection
+      # Split cameras over this many recognizers (object_detection_0, _1, ...). Must equal the
+      # face_recognizer's value. 1 = one shared object_detection queue.
+      RECOGNIZER_SHARDS: "${RECOGNIZER_SHARDS:-1}"
       MODEL_PATH: face_detector.pt
       FACE_DETECT_CONF: "${FACE_DETECT_CONF:-0.4}"
       PERSON_DETECTOR_ENABLED: "${PERSON_DETECTOR_ENABLED:-auto}"
@@ -432,6 +461,8 @@ services:
     build:
       context: ./face_recognition_mastercode
       dockerfile: face-recognizer/Dockerfile
+      args:
+        BASE_IMAGE: ${RECOGNIZER_BASE_IMAGE:-python:3.10-slim}
     deploy:
       replicas: ${RECOGNIZER_REPLICAS:-1}
       resources:
@@ -443,6 +474,11 @@ services:
     environment:
       <<: [*rabbitmq-auth, *backend-client]
       INPUT_QUEUE: object_detection
+      # With RECOGNIZER_SHARDS=N (N > 1) set RECOGNIZER_REPLICAS to N or more: each replica claims one
+      # shard (a camera's frames always reach the same replica, which keeps tracking intact) and any
+      # extra replica waits as a standby. Same value as the object_detector's.
+      RECOGNIZER_SHARDS: "${RECOGNIZER_SHARDS:-1}"
+      SHARD_LEASE_SECONDS: "${SHARD_LEASE_SECONDS:-30}"
       STREAM_QUEUE: live_stream
       QDRANT_API_URL: http://access_hub-qdrant_api-1:8000/retrieval/single
       QDRANT_API_URL_AMS: http://access_hub-qdrant_api-1:8000/retrieval/single
@@ -502,6 +538,11 @@ services:
       SNAPSHOT_MAX_SIDE: "${SNAPSHOT_MAX_SIDE:-640}"
       SNAPSHOT_JPEG_QUALITY: "${SNAPSHOT_JPEG_QUALITY:-85}"
       SNAPSHOT_HOLD_SECONDS: "${SNAPSHOT_HOLD_SECONDS:-3}"
+      # Live view is sent to browsers shrunk to this width; annotated evidence frames use this JPEG quality
+      LIVE_VIEW_MAX_WIDTH: "${LIVE_VIEW_MAX_WIDTH:-960}"
+      LIVE_VIEW_JPEG_QUALITY: "${LIVE_VIEW_JPEG_QUALITY:-75}"
+      ANNOTATED_JPEG_QUALITY: "${ANNOTATED_JPEG_QUALITY:-80}"
+      ANNOTATED_MAX_AGE_DAYS: "${ANNOTATED_MAX_AGE_DAYS:-0}"
       # Re-identification of recently confirmed people (0 = off)
       REID_MEMORY_SECONDS: "${REID_MEMORY_SECONDS:-900}"
       REID_MATCH_THRESHOLD: "${REID_MATCH_THRESHOLD:-0.5}"

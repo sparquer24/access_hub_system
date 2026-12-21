@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { visitorService } from '../../../services/visitorService';
 import { useToast } from '../../../contexts/ToastContext';
-import { Clock, Edit3, User, Building, MapPin, Phone, Mail, Calendar, ChevronDown, ChevronUp } from 'lucide-react';
+import { Clock, Edit3, User, MapPin, Phone, Mail, ChevronDown, ChevronUp } from 'lucide-react';
 import Loader from '../../common/Loader';
 import moment from 'moment';
 
@@ -14,6 +14,8 @@ const VisitorHistoryDetail = ({ organizationId, visitorId, visitorName, onClose,
 
   useEffect(() => {
     fetchVisitorHistory();
+    // Reload only when the person changes; the fetcher is recreated on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organizationId, visitorId]);
 
   const fetchVisitorHistory = async () => {

@@ -146,6 +146,14 @@ class TestDetect:
         detector.detect(FRAME)
         assert detector.model.predict.call_args.kwargs["imgsz"] == cfg.DETECT_IMGSZ
 
+    def test_high_mount_increases_detail_without_lowering_confidence(self, detector):
+        import config as cfg
+        detector.model.predict.return_value = []
+        detector.detect_batch([FRAME], high_mount=True)
+        options = detector.model.predict.call_args.kwargs
+        assert options['imgsz'] >= max(cfg.DETECT_IMGSZ, 960)
+        assert options['conf'] == cfg.FACE_DETECT_CONF
+
     def test_uses_gpu_follows_cuda_availability(self, detector, gpu_detector):
         assert gpu_detector.uses_gpu is True
         assert detector.uses_gpu is False

@@ -305,6 +305,19 @@ class TestFusion:
 # ── one event per identity per track ─────────────────────────────────────────
 
 class TestEventOncePerTrack:
+    def test_matched_visitor_stays_twelve_minutes_across_track_changes(self, proc, deps):
+        meta = dict(camera_key='gate', camera_id='gate', organization_id='org', camera_floor='G')
+        proc.snapshot_hold = 0
+        for second in range(0, 721, 5):
+            meta['timestamp'] = float(second)
+            result = {'status': 'authorised', 'aadhar': 'visitor-id', 'bbox': [10, 10, 30, 30]}
+            track = Track(second, (0, 0, 30, 30), float(second))
+            proc._record_events('VMS', meta, [result], np.zeros((60, 60, 3), dtype=np.uint8), [track])
+        deps.record_visitor_alert.assert_called_once()
+        meta['timestamp'] = 755.0
+        proc._record_events('VMS', meta, [result], None, [Track(755, (0, 0, 30, 30), 755.0)])
+        assert deps.record_visitor_alert.call_count == 2
+
     def _stand(self, proc, seconds, start=0.0, x=300):
         for k in range(int(seconds / 0.3)):
             run(proc, [box_at(x)], start + 0.3 * k)

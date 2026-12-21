@@ -116,9 +116,9 @@ def get_unread_count():
 def mark_as_read(notification_id):
     """Mark a notification as read."""
     current_user = get_current_user()
-    user_id = current_user.get('id') if current_user else None
-
-    notif = NotificationService.mark_as_read(notification_id, user_id=user_id)
+    if not current_user:
+        return error_response('Unauthorized', status_code=401)
+    notif = NotificationService.mark_as_read(notification_id, current_user['id'], _target_org_id(current_user))
     if not notif:
         return error_response('Notification not found', status_code=404)
 

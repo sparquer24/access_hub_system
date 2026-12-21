@@ -162,6 +162,12 @@ class Track:
         self.id = track_id
         self.box = box
         self.first_seen = ts
+        self.evidence_sent = False
+        self.visit_confirmed = False
+        self.evidence_origin = None
+        self.body_moved = False
+        self.displaced_frames = 0
+        self.person_frames = 0
         self.last_seen = ts
         # When `box` (the face) and, from face-less person boxes, `body_box` were last updated
         self.face_seen = ts if box is not None else None
@@ -676,6 +682,16 @@ class FaceTracker:
                     VELOCITY_SMOOTHING * v[0] + (1 - VELOCITY_SMOOTHING) * old[0],
                     VELOCITY_SMOOTHING * v[1] + (1 - VELOCITY_SMOOTHING) * old[1],
                 )
+            # Without a face, require sustained displacement before publishing
+            # a person. A fixed plant can jitter or briefly change box size.
+            if track.evidence_origin is None:
+                track.evidence_origin = (*_center(b_box), max(6, (b_box[3] - b_box[1]) * 0.06))
+            elif ts > track.last_seen and not track.body_moved:
+                ox, oy, threshold = track.evidence_origin
+                cx, cy = _center(b_box)
+                displaced = (cx - ox)**2 + (cy - oy)**2 >= threshold**2
+                track.displaced_frames = track.displaced_frames + 1 if displaced else 0
+                track.body_moved = track.displaced_frames >= 2
             if ts >= track.last_seen:
                 track.body_box = tuple(b_box)
                 track.last_seen = ts

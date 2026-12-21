@@ -4,6 +4,9 @@ RABBITMQ_HOST = os.getenv('RABBITMQ_HOST', 'rabbitmq')
 RABBITMQ_PORT = int(os.getenv('RABBITMQ_PORT', 5672))
 INPUT_QUEUE = os.getenv('INPUT_QUEUE', 'frames_queue')
 OUTPUT_QUEUE = os.getenv('OUTPUT_QUEUE', 'object_detection')
+# Number of recognizer shards. Each camera's frames always go to the same one (utils/sharding.py).
+# Must equal the recognizers' RECOGNIZER_SHARDS. 1 = a single `object_detection` queue.
+RECOGNIZER_SHARDS = max(1, int(os.getenv('RECOGNIZER_SHARDS', 1)))
 # Max unacknowledged messages RabbitMQ pushes to this consumer at once. It is also how many waiting
 # frames one cycle looks at: big enough to see every camera's newest frame (not just the oldest
 # few at the head of the queue), so latest-frame-wins can pick the freshest one per camera.

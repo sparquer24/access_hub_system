@@ -3,6 +3,11 @@ import os
 RABBITMQ_HOST = os.getenv('RABBITMQ_HOST', 'rabbitmq')
 RABBITMQ_PORT = int(os.getenv('RABBITMQ_PORT', 5672))
 INPUT_QUEUE = os.getenv('INPUT_QUEUE', 'object_detection')
+# Cameras are split over this many recognizers (the detector's RECOGNIZER_SHARDS must match). Each
+# recognizer replica claims one shard, see core/shard_lease.py. Needs EVENT_GATE_REDIS_URL.
+# 1 = one recognizer reads the whole INPUT_QUEUE.
+RECOGNIZER_SHARDS = max(1, int(os.getenv("RECOGNIZER_SHARDS", 1)))
+SHARD_LEASE_SECONDS = int(os.getenv("SHARD_LEASE_SECONDS", 30))
 STREAM_QUEUE = os.getenv("STREAM_QUEUE", 'live_stream')
 ALERT_QUEUE = os.getenv("ALERT_QUEUE", 'alert_queue')
 
@@ -56,6 +61,11 @@ CAMERA_STATE_REDIS_URL = os.getenv("CAMERA_STATE_REDIS_URL", LIVE_VIEW_REDIS_URL
 ACCESS_HUB_URL = os.getenv("ACCESS_HUB_URL", "http://fullstack-backend:5001")
 # Seconds a published frame stays readable; after that the camera shows as "no signal".
 LIVE_VIEW_FRAME_TTL = int(os.getenv("LIVE_VIEW_FRAME_TTL", 10))
+# Live view frames are shrunk to this width (0 = send the camera's full frame). Every viewer gets
+# each frame through the one backend process: a 960 px frame is ~55 KB, a 1080p one ~300 KB.
+# Boxes are scaled with it. Recognition always uses the full frame.
+LIVE_VIEW_MAX_WIDTH = int(os.getenv("LIVE_VIEW_MAX_WIDTH", 960))
+LIVE_VIEW_JPEG_QUALITY = int(os.getenv("LIVE_VIEW_JPEG_QUALITY", 75))
 # CPU threads per ONNX model (used when there is no GPU, and for GPU pre/post-processing).
 # Idle threads sleep instead of spinning, which otherwise keeps every core busy.
 ORT_THREADS = int(os.getenv("ORT_THREADS", 4))
@@ -129,6 +139,11 @@ SNAPSHOT_JPEG_QUALITY = int(os.getenv("SNAPSHOT_JPEG_QUALITY", 85))
 SNAPSHOT_HOLD_SECONDS = float(os.getenv("SNAPSHOT_HOLD_SECONDS", 3))
 # Annotated frames are saved only for recorded events; keep at most this many files.
 ANNOTATED_MAX_FILES = int(os.getenv("ANNOTATED_MAX_FILES", 5000))
+# Annotated evidence frames are full camera frames. OpenCV's default (95) made them ~390 KB each;
+# 80 is ~205 KB with boxes and labels still sharp. The face crop sent to the web app is separate.
+ANNOTATED_JPEG_QUALITY = int(os.getenv("ANNOTATED_JPEG_QUALITY", 80))
+# Also delete evidence frames older than this many days (0 = only the ANNOTATED_MAX_FILES cap).
+ANNOTATED_MAX_AGE_DAYS = float(os.getenv("ANNOTATED_MAX_AGE_DAYS", 0))
 
 # ── Matching strictness ──────────────────────────────────────────────────────
 # Minimum cosine similarity for a face to count as a match (applied on top of the

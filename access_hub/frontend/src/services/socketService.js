@@ -35,7 +35,8 @@ class SocketService {
 
     try {
       this.socket = io(SOCKET_URL, {
-        transports: ['websocket', 'polling'],
+        // Websocket only: with several backend workers a polling session can reach a worker that doesn't know it
+        transports: ['websocket'],
         reconnection: true,
         reconnectionDelay: 1000,
         reconnectionAttempts: 5,

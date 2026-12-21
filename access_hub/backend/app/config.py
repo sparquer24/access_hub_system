@@ -148,7 +148,14 @@ class Config:
     # failing the next request. search_path is a Postgres-only connect option.
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,
-        **({"connect_args": {"options": "-csearch_path=public"}}
+        **({"connect_args": {"options": "-csearch_path=public"},
+            # gunicorn runs 64 request threads (gunicorn.conf.py). SQLAlchemy's default pool is 5 + 10,
+            # so a burst of camera events queued for a connection and then failed after the timeout.
+            # Postgres allows 100 connections; keep this plus celery below that.
+            "pool_size": int(os.getenv("DB_POOL_SIZE", 20)),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", 20)),
+            "pool_timeout": int(os.getenv("DB_POOL_TIMEOUT", 30)),
+            "pool_recycle": int(os.getenv("DB_POOL_RECYCLE", 1800))}
            if settings.db_url.startswith("postgres") else {}),
     }
     

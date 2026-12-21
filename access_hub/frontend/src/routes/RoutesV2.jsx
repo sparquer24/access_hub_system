@@ -30,6 +30,7 @@ const OrgAdminEmployeeForm = lazy(() => import('../components/dashboards/OrgAdmi
 const ManagerDashboard = lazy(() => import('../pages/ManagerDashboard'));
 const SecurityGate = lazy(() => import('../pages/SecurityGate'));
 const VisitorKiosk = lazy(() => import('../pages/VisitorKiosk'));
+const OnboardingForm = lazy(() => import('../components/onboarding/OnboardingForm'));
 const SecurityEventCheckIn = lazy(() => import('../pages/SecurityEventCheckIn'));
 // Public event pages (no sign-in)
 const EventsDiscovery = lazy(() => import('../pages/public/EventsDiscovery'));
@@ -92,6 +93,7 @@ const RoutesV2 = () => {
       {/* Tablet Visitor Kiosk (Public Front-Desk) */}
       <Route path="/kiosk/:orgCode" element={<VisitorKiosk />} />
       <Route path="/kiosk" element={<VisitorKiosk />} />
+      <Route path="/onboard" element={<OnboardingForm />} />
 
       {/* Public events: discovery, event page + registration, attendee pass */}
       <Route path="/events" element={<EventsDiscovery />} />

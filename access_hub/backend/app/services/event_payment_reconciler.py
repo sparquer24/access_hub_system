@@ -17,6 +17,7 @@ import time
 from flask import current_app
 
 from ..extensions import db, socketio
+from ..utils.scaling import Leader
 
 logger = logging.getLogger(__name__)
 
@@ -33,20 +34,23 @@ def _interval():
 def _sweep_forever(app):
     interval = _interval()
     socketio.sleep(min(interval, 30))  # let the app finish starting first
+    leader = Leader('event_payments', ttl_seconds=interval * 2 + 30)
     while True:
         started = time.time()
-        with app.app_context():
-            try:
-                from .event_payment_service import reconcile_pending_payments
-                result = reconcile_pending_payments()
-                if result.get('settled'):
-                    current_app.logger.info('[EVENT_PAYMENTS] background check confirmed %s payment(s)',
-                                            result['settled'])
-            except Exception:
-                db.session.rollback()
-                current_app.logger.exception('[EVENT_PAYMENTS] background payment check failed')
-            finally:
-                db.session.remove()
+        # One worker checks: settling is exactly-once under a row lock, but N workers would ask Razorpay N times
+        if leader.held():
+            with app.app_context():
+                try:
+                    from .event_payment_service import reconcile_pending_payments
+                    result = reconcile_pending_payments()
+                    if result.get('settled'):
+                        current_app.logger.info('[EVENT_PAYMENTS] background check confirmed %s payment(s)',
+                                                result['settled'])
+                except Exception:
+                    db.session.rollback()
+                    current_app.logger.exception('[EVENT_PAYMENTS] background payment check failed')
+                finally:
+                    db.session.remove()
         socketio.sleep(max(15, interval - (time.time() - started)))
 
 

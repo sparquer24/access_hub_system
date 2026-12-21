@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { authService } from '../services/authService';
 import ReportCard from '../components/common/dashboard/StatCard';
+import { TaskReport } from '../components/tasks/TaskTime';
 
 function ManagerReports() {
   const [reportType, setReportType] = useState('attendance');
@@ -58,20 +59,8 @@ function ManagerReports() {
     return emptyData[type];
   }, []);
 
-  const getMockPerformanceData = useCallback(() => {
-    return {
-      summary: {
-        totalTasks: 0,
-        completedTasks: 0,
-        overdueTasks: 0,
-        averageRating: 0,
-        topPerformer: 'N/A'
-      },
-      employeePerformance: []
-    };
-  }, []);
-
   const generateReport = useCallback(async () => {
+    if (reportType === 'performance') return;
     setLoading(true);
     try {
       const token = authService.getAccessToken();
@@ -121,11 +110,6 @@ function ManagerReports() {
         apiEndpoint = `/api/manager/reports/leaves?${dateParams}`;
       } else if (reportType === 'payroll') {
         apiEndpoint = `/api/v2/manager/reports/payroll?${dateParams}`;
-      } else {
-        // Performance report: no API yet, mock data is shown
-        setReportData(getMockPerformanceData());
-        setLoading(false);
-        return;
       }
 
       const response = await fetch(apiEndpoint, {
@@ -195,7 +179,7 @@ function ManagerReports() {
     } finally {
       setLoading(false);
     }
-  }, [reportType, dateRange, getMockData, getMockPerformanceData]);
+  }, [reportType, dateRange, getMockData]);
 
   useEffect(() => {
     generateReport();
@@ -318,11 +302,11 @@ function ManagerReports() {
                   <select
                     className="w-full pl-10 pr-4 py-2 border border-ink-300 rounded-lg focus:ring-ink-500 focus:border-ink-500"
                     value={reportType}
-                    onChange={(e) => setReportType(e.target.value)}
+                    onChange={(e) => { setReportData(null); setReportType(e.target.value); }}
                   >
                     <option value="attendance">Attendance Report</option>
                     <option value="payroll">Monthly Payroll Report</option>
-                    <option value="performance">Performance Report</option>
+                    <option value="performance">Task Time Report</option>
                     <option value="leaves">Leave Report</option>
                   </select>
                 </div>
@@ -350,7 +334,7 @@ function ManagerReports() {
               </div>
 
               {/* Download Actions */}
-              <div className="flex gap-2">
+              {reportType !== 'performance' && <div className="flex gap-2">
                 <button
                   onClick={() => downloadReport('csv')}
                   className="px-3.5 py-2 bg-slate-700 text-white rounded-lg hover:bg-slate-800 flex items-center gap-2 text-sm font-medium"
@@ -372,12 +356,12 @@ function ManagerReports() {
                   <Download className="h-4 w-4" />
                   PDF
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
         </div>
 
-        {loading ? (
+        {reportType === 'performance' ? <TaskReport key={dateRange} period={dateRange} /> : loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-ink-600"></div>
           </div>
@@ -590,110 +574,6 @@ function ManagerReports() {
                             </td>
                           </tr>
                         )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Performance Report */}
-            {reportType === 'performance' && reportData && (
-              <div className="space-y-8">
-                {/* Summary Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
-                  <ReportCard
-                    icon={FileText}
-                    title="Total Tasks"
-                    value={reportData.summary.totalTasks}
-                    color="blue"
-                  />
-                  <ReportCard
-                    icon={Users}
-                    title="Completed"
-                    value={reportData.summary.completedTasks}
-                    color="green"
-                  />
-                  <ReportCard
-                    icon={Clock}
-                    title="Overdue"
-                    value={reportData.summary.overdueTasks}
-                    color="red"
-                  />
-                  <ReportCard
-                    icon={TrendingUp}
-                    title="Avg Rating"
-                    value={reportData.summary.averageRating}
-                    subtitle="out of 5"
-                    color="purple"
-                  />
-                  <ReportCard
-                    icon={Users}
-                    title="Top Performer"
-                    value={reportData.summary.topPerformer}
-                    color="yellow"
-                  />
-                </div>
-
-                {/* Performance Table */}
-                <div className="bg-white rounded-lg shadow overflow-hidden">
-                  <div className="px-6 py-4 border-b border-ink-200">
-                    <h3 className="text-lg font-medium text-ink-900">Employee Performance</h3>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="min-w-full divide-y divide-ink-200">
-                      <thead className="bg-surface-muted border-b border-line sticky top-0 z-10">
-                        <tr>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-ink-500 uppercase tracking-wider">
-                            Employee
-                          </th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-ink-500 uppercase tracking-wider">
-                            Tasks Completed
-                          </th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-ink-500 uppercase tracking-wider">
-                            Rating
-                          </th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-ink-500 uppercase tracking-wider">
-                            Efficiency %
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="bg-white divide-y divide-ink-200">
-                        {reportData.employeePerformance.map((employee, index) => (
-                          <tr key={index} className="hover:bg-ink-50/70">
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <div className="text-sm font-medium text-ink-900">{employee.name}</div>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <div className="text-sm text-ink-900">{employee.tasksCompleted}</div>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <div className="flex items-center">
-                                <span className="text-sm text-ink-900 mr-2">{employee.rating}</span>
-                                <div className="flex space-x-1">
-                                  {[...Array(5)].map((_, i) => (
-                                    <span
-                                      key={i}
-                                      className={`text-sm ${
-                                        i < Math.floor(employee.rating) ? 'text-yellow-400' : 'text-ink-300'
-                                      }`}
-                                    >
-                                      ★
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <div className={`text-sm font-medium ${
-                                employee.efficiency >= 95 ? 'text-green-600' :
-                                employee.efficiency >= 90 ? 'text-yellow-600' : 'text-red-600'
-                              }`}>
-                                {employee.efficiency}%
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
                       </tbody>
                     </table>
                   </div>

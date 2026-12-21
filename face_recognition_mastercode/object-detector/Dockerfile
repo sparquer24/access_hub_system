@@ -1,11 +1,33 @@
-FROM python:3.10-slim
+# BASE_IMAGE: normally python:3.10-slim, and every package is downloaded. To rebuild without downloading
+# anything, tag an image that already has the packages (docker tag <the current detector image>
+# accesshub-detector-base) and set DETECTOR_BASE_IMAGE=accesshub-detector-base: pip then finds
+# everything installed and only the code is copied in. Keep that tag fixed so builds do not stack up.
+ARG BASE_IMAGE=python:3.10-slim
+FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
 COPY object-detector/requirements.txt ./
-# Large wheels (torch/ultralytics deps) time out on slow links with pip's 15s
-# default; allow 5 min per read and retry instead of failing the whole build.
-RUN pip install --no-cache-dir --default-timeout=300 --retries 10 -r requirements.txt
+# TORCH_INDEX empty (the default) installs PyPI's torch, the CUDA build, which brings about 3 GB of
+# NVIDIA libraries. docker-compose.cpu.yml (machines without an NVIDIA GPU) sets it to PyTorch's CPU
+# index instead: about 200 MB, the same torch version and the same results on a CPU.
+ARG TORCH_INDEX=
+ARG TORCH_SPEC="torch==2.14.1 torchvision==0.29.2"
+# Large wheels (torch/ultralytics deps) time out on slow links with pip's 15s default; allow 5 min
+# per read. A download can also arrive damaged on a slow or unstable link ("THESE PACKAGES DO NOT
+# MATCH THE HASHES"), which pip does not retry. So the pip cache is kept between builds (a BuildKit
+# cache mount: not part of the image) and the install is tried up to 3 times; a retry then only
+# repeats the file that failed instead of the whole 3 GB.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    set -e; \
+    if [ -n "$TORCH_INDEX" ]; then \
+        pip install --default-timeout=300 --retries 10 $TORCH_SPEC --index-url "$TORCH_INDEX"; \
+    fi; \
+    for attempt in 1 2 3; do \
+        pip install --default-timeout=300 --retries 10 -r requirements.txt && exit 0; \
+        echo "pip install failed (attempt $attempt of 3), trying again"; \
+    done; \
+    exit 1
 # Stage metrics (utils/stage_metrics.py). Its own layer so adding it doesn't invalidate the
 # multi-GB torch/ultralytics layer above.
 RUN pip install --no-cache-dir redis==5.0.8

@@ -43,6 +43,18 @@ def processor():
     return fp, mock_parser, mock_fp, mock_publisher, mock_rmq, mock_channel
 
 
+def test_detect_only_filters_plant_and_one_frame_jump(processor):
+    fp, *_, channel = processor
+    fp._publish_live = MagicMock()
+    fp._record = MagicMock()
+    for t, jitter in enumerate([0, 2, 18, 0, 2]):
+        plant = [33, 92 + jitter, 107, 295 + jitter]
+        person = [420 + t * 10, 82, 470 + t * 10, 192]
+        meta = dict(person_evidence=True, camera_key='gate', timestamp=t, person_bboxes=[plant, person])
+        fp._detect_only(channel, _make_method(), None, None, None, [], meta)
+        assert [b['box'] for b in meta['_live_body_results']] == ([person] if t >= 2 else [])
+
+
 IMAGE = np.zeros((480, 640, 3), dtype=np.uint8)
 VMS_ID = "VMS_T1_F2_P3_1717000000.0"
 AMS_ID = "AMS_T1_F2_P3_1717000000.0"
@@ -334,3 +346,39 @@ class TestStart:
         with pytest.raises(SystemExit):
             fp.start()
         mock_fp.flush_events.assert_called_once_with(force=True)
+
+
+class TestShardedConsumer:
+    def _sharded(self, lease):
+        with (
+            patch("core.consumer.MessageParser"), patch("core.consumer.FaceProcessor"),
+            patch("core.consumer.ImagePublisher"), patch("core.consumer.RabbitMQManager") as rmq,
+        ):
+            fp = FrameProcessor(input_queue="object_detection_2", lease=lease)
+        return fp, rmq
+
+    def test_consumes_and_declares_its_own_shard_queue(self):
+        fp, rmq = self._sharded(lease=None)
+        assert rmq.call_args.args[2] == "object_detection_2"
+        fp.start()
+        assert fp.rabbitmq_manager.get_channel().basic_consume.call_args.kwargs["queue"] == "object_detection_2"
+
+    def test_lease_is_renewed_on_the_flush_timer(self):
+        lease = MagicMock()
+        fp, _ = self._sharded(lease)
+        fp.start()
+        tick = fp.rabbitmq_manager.connection.call_later.call_args.args[1]
+        tick()
+        lease.keep.assert_called_once_with()
+
+    def test_losing_the_lease_stops_consuming_but_still_sends_held_events(self):
+        from core.shard_lease import LeaseLost
+        lease = MagicMock()
+        lease.keep.side_effect = LeaseLost("taken")
+        fp, _ = self._sharded(lease)
+        channel = fp.rabbitmq_manager.get_channel()
+        fp.start()
+        tick = fp.rabbitmq_manager.connection.call_later.call_args.args[1]
+        with pytest.raises(LeaseLost):
+            tick()
+        fp.face_processor.flush_events.assert_called_with()

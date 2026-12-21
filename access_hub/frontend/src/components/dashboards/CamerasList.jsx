@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { message } from 'antd';
 import { camerasService } from '../../services/organizationsService';
 import CameraLiveView from '../organizations/tabs/CameraLiveView';
-import { BarChart3, MapPin, RefreshCw, Search, Settings, Video, Wifi, ChevronLeft, ChevronRight } from 'lucide-react';
+import { BarChart3, MapPin, RefreshCw, Search, Video, Wifi, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 
 const CamerasList = () => {

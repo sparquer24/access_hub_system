@@ -23,6 +23,7 @@ import EmployeeAttendanceCalendar from './EmployeeAttendanceCalendar';
 import OrganizationDepartments from './OrganizationDepartments';
 import OrganizationShifts from './OrganizationShifts';
 import EmployeeAccessModal from './EmployeeAccessModal';
+import OnboardingQueue from '../../onboarding/OnboardingQueue';
 import { Users, UserPlus, BarChart3, ClipboardList, Calendar as CalendarIcon, Building2, Clock, FileText, Download, MoreHorizontal, ChevronDown, CheckCircle2, XCircle, Search, ListFilter, Trash2 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { ScanFace, KeyRound } from 'lucide-react';
@@ -118,6 +119,7 @@ const OrganizationEmployees = ({
 
   const employeeTabs = [
     { id: 'list', label: 'People', icon: Users },
+    { id: 'onboarding', label: 'Onboarding', icon: UserPlus, attendance: true },
     { id: 'logs', label: 'Daily Attendance', icon: ClipboardList, attendance: true },
     { id: 'calendar', label: 'Calendar', icon: CalendarIcon, attendance: true },
     { id: 'records', label: 'Monthly Report', icon: FileText, attendance: true },
@@ -1109,6 +1111,10 @@ const OrganizationEmployees = ({
           </div>
         </div>
       </div>
+
+      {activeTab === 'onboarding' && (
+        <OnboardingQueue key={organizationId} organizationId={organizationId} onApproved={() => fetchEmployees(true)} />
+      )}
 
       {activeTab === 'analytics' && (
         <div ref={analyticsRef}>

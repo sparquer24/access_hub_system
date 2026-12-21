@@ -294,6 +294,9 @@ const OrganizationCameras = ({ organizationId, organization }) => {
       auto_check_out_hours: 12,
       require_manual_approval: false,
       notification_enabled: true,
+      high_mount: false,
+      person_evidence: getManagementFlags(defaultType).visitor_tracking_enabled,
+      crowd_mode: false,
       detection_enabled: true,
       recognition_enabled: true,
       ...LIVE_VIEW_DEFAULTS,
@@ -309,6 +312,9 @@ const OrganizationCameras = ({ organizationId, organization }) => {
       detection_enabled: true,
       recognition_enabled: true,
       ...camera,
+      high_mount: camera.source_config?.high_mount === true,
+      person_evidence: camera.source_config?.person_evidence ?? !!camera.visitor_tracking_enabled,
+      crowd_mode: camera.source_config?.crowd_mode === true,
       // The stream URL is never sent to the browser; empty = keep the current one
       source_url: '',
       management_type: normalizedType,
@@ -393,6 +399,12 @@ const OrganizationCameras = ({ organizationId, organization }) => {
   const handleSubmit = async (values) => {
     try {
       const managementFlags = getManagementFlags(values.management_type);
+      const sourceConfig = {
+        ...editingCamera?.source_config,
+        high_mount: !!values.high_mount,
+        person_evidence: !!values.person_evidence,
+        crowd_mode: !!values.crowd_mode,
+      };
 
       if (editingCamera) {
         const payload = {
@@ -402,6 +414,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
           location_id: values.location_id,
           // Only sent when a new URL was typed; the current one is kept otherwise
           ...(values.source_url?.trim() ? { source_url: values.source_url.trim() } : {}),
+          source_config: sourceConfig,
           stream_url: values.stream_url, // Add stream_url to payload
           resolution: values.resolution,
           fps: values.fps,
@@ -432,6 +445,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
           source_type: values.source_type,
           location_id: values.location_id,
           source_url: values.source_url?.trim() || null,
+          source_config: sourceConfig,
           stream_url: values.stream_url, // Add stream_url to payload
           resolution: values.resolution,
           fps: values.fps,
@@ -862,7 +876,11 @@ const OrganizationCameras = ({ organizationId, organization }) => {
                   <Select
                     placeholder="Choose one"
                     onChange={(value) => {
-                      form.setFieldsValue(getManagementFlags(value));
+                      const flags = getManagementFlags(value);
+                      form.setFieldsValue(flags);
+                      if (!editingCamera && !form.isFieldTouched('person_evidence')) {
+                        form.setFieldValue('person_evidence', flags.visitor_tracking_enabled);
+                      }
                     }}
                   >
                     <Option value="ATTENDANCE">Employee attendance</Option>
@@ -916,8 +934,20 @@ const OrganizationCameras = ({ organizationId, organization }) => {
                 extra="Off: the camera still shows a picture, but no faces are looked for.">
                 <Switch />
               </Form.Item>
+              <Form.Item name="high_mount" label="High-mounted camera" valuePropName="checked"
+                extra="Use the main stream and more detail to find small faces. This increases bandwidth and processing load.">
+                <Switch disabled={detectionEnabled === false} />
+              </Form.Item>
               <Form.Item name="recognition_enabled" label="Recognise who it is" valuePropName="checked"
                 extra="Off: faces are found but not matched, so no attendance or visitor entries are recorded.">
+                <Switch disabled={detectionEnabled === false} />
+              </Form.Item>
+              <Form.Item name="crowd_mode" label="Crowded entrance" valuePropName="checked"
+                extra="Check all eligible faces in each processed frame. This can reduce frame rate on slower devices.">
+                <Switch disabled={detectionEnabled === false} />
+              </Form.Item>
+              <Form.Item name="person_evidence" label="Person evidence" valuePropName="checked"
+                extra="Show people without a clear face. Save a boxed snapshot for review after repeated sightings. Camera and zone alert settings still apply.">
                 <Switch disabled={detectionEnabled === false} />
               </Form.Item>
             </div>

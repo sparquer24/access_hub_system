@@ -8,6 +8,7 @@ from werkzeug.security import check_password_hash as werkzeug_check_password_has
 from ..models import User, Role, Employee
 from ..utils.exceptions import AuthenticationError, ValidationError, ConflictError
 from ..utils.validators import validate_email
+from ..utils.modules import active_org_id
 from ..middleware.auth_middleware import create_jwt_payload
 
 
@@ -66,12 +67,15 @@ class AuthService:
         if not password_ok:
             raise AuthenticationError("Invalid credentials")
         
+        claims = create_jwt_payload(user)
+        if claims.get('organization_id') and not active_org_id(claims['organization_id']):
+            raise AuthenticationError("Organization is inactive")
+
         # Update last login
         user.last_login = datetime.utcnow()
         db.session.commit()
         
         # Create JWT tokens with claims
-        claims = create_jwt_payload(user)
         access_token = create_access_token(identity=user.id, additional_claims=claims)
         refresh_token = create_refresh_token(identity=user.id, additional_claims=claims)
         
@@ -198,6 +202,8 @@ class AuthService:
         
         # Create new tokens
         claims = create_jwt_payload(user)
+        if claims.get('organization_id') and not active_org_id(claims['organization_id']):
+            raise AuthenticationError("Organization is inactive")
         access_token = create_access_token(identity=user.id, additional_claims=claims)
         refresh_token = create_refresh_token(identity=user.id, additional_claims=claims)
         

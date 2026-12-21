@@ -14,6 +14,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { authService } from '../services/authService';
+import OnboardingQueue from '../components/onboarding/OnboardingQueue';
 import { API_BASE } from '../config';
 import { Video as LuVideo } from 'lucide-react';
 
@@ -237,7 +238,7 @@ function ManagerTeam() {
         {/* Tab Navigation */}
         <div className="bg-white rounded-lg shadow mb-8">
           <div className="border-b border-ink-200">
-            <nav className="-mb-px flex space-x-8 px-6">
+            <nav className="-mb-px flex flex-wrap gap-x-6 px-4">
               <button
                 onClick={() => setActiveTab('team')}
                 className={`py-4 px-1 border-b-2 font-medium text-sm ${activeTab === 'team'
@@ -247,6 +248,10 @@ function ManagerTeam() {
               >
                 <Users className="inline-block w-5 h-5 mr-2" />
                 Team Members ({teamMembers.length})
+              </button>
+              <button onClick={() => setActiveTab('onboarding')}
+                className={`py-4 px-1 border-b-2 font-medium text-sm ${activeTab === 'onboarding' ? 'border-brand-600 text-brand-700' : 'border-transparent text-ink-600'}`}>
+                Onboarding
               </button>
               <button
                 onClick={() => setActiveTab('cameras')}
@@ -271,7 +276,10 @@ function ManagerTeam() {
           </div>
 
           {/* Tab Content */}
-          <div className="p-6">
+          <div className="p-3 sm:p-6">
+            {activeTab === 'onboarding' && (
+              <OnboardingQueue organizationId={authService.getUser()?.organization_id} onApproved={fetchTeamMembers} />
+            )}
             {/* Team Tab */}
             {activeTab === 'team' && (
               <>

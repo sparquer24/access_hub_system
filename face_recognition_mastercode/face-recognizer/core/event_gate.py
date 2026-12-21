@@ -23,6 +23,18 @@ class EventGate:
         self._hits = defaultdict(deque)   # key -> timestamps of recent sightings
         self._last_event = {}             # key -> timestamp of the last recorded event
         self._observations = 0
+        self._present = {}
+
+    def present(self, key, ts, *, accepted=False):
+        """Only a successfully delivered match starts a continuous visit."""
+        self._observations += 1
+        if self._observations % 1000 == 0:
+            self._sweep(ts)
+        last = self._present.get(key)
+        if not accepted and (last is None or ts - last >= self.cooldown):
+            return False
+        self._present[key] = ts if last is None else max(last, ts)
+        return True
 
     def observe(self, key, ts, cooldown=None):
         """
@@ -60,6 +72,8 @@ class EventGate:
 
     def _sweep(self, now):
         """Drop stale state so memory doesn't grow with every face ever seen."""
+        for key in [k for k, t in self._present.items() if now - t >= self.cooldown]:
+            del self._present[key]
         for key in [k for k, h in self._hits.items() if not h or abs(now - max(h)) > self.window]:
             del self._hits[key]
         for key in [k for k, t in self._last_event.items() if abs(now - t) > self._max_cooldown]:
@@ -89,6 +103,17 @@ return first
 """
 
 
+_PRESENT_LUA = """
+local last = tonumber(redis.call('GET', KEYS[1]))
+local ts, gap = tonumber(ARGV[1]), tonumber(ARGV[2])
+if ARGV[3] == '0' and (not last or ts - last >= gap) then return 0 end
+if not last or ts > last then
+    redis.call('SET', KEYS[1], ARGV[1], 'EX', math.ceil(gap) + 1)
+end
+return 1
+"""
+
+
 class RedisEventGate:
     """
     EventGate with its state in Redis, for running several recognizer replicas:
@@ -106,6 +131,18 @@ class RedisEventGate:
         self.logger = logger
         self._script = client.register_script(_OBSERVE_LUA)
         self._fallback = EventGate(min_hits, window, cooldown)
+        self._presence_script = client.register_script(_PRESENT_LUA)
+
+    def present(self, key, ts, *, accepted=False):
+        name = ":".join(str(part) for part in key)
+        try:
+            active = bool(self._presence_script(keys=[f"{self.prefix}:present:{name}"],
+                                                args=[ts, self.cooldown, int(accepted)]))
+        except Exception:
+            return self._fallback.present(key, ts, accepted=accepted)
+        if active:
+            self._fallback.present(key, ts, accepted=True)
+        return active
 
     def observe(self, key, ts, cooldown=None):
         name = ":".join(str(part) for part in key)

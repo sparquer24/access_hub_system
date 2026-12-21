@@ -78,6 +78,23 @@ class TestLegacyCamera:
 
 
 class TestRegisteredCamera:
+    def test_visitor_camera_defaults_and_explicit_switches(self, monkeypatch):
+        camera = {**CAMERA, 'visitor_tracking_enabled': True}
+        cfg = _registered(monkeypatch, camera)
+        assert cfg.FRAME_HEADERS['person_evidence'] == 1
+        cfg = _registered(monkeypatch, {**camera, 'source_config': {'person_evidence': False, 'crowd_mode': True}})
+        assert 'person_evidence' not in cfg.FRAME_HEADERS
+        assert cfg.FRAME_HEADERS['crowd_mode'] == 1
+
+    def test_high_mount_uses_main_stream_and_requests_more_detail(self, monkeypatch):
+        source = {'substream_url': 'rtsp://cam/low', 'high_mount': True}
+        cfg = _registered(monkeypatch, {**CAMERA, 'source_config': source})
+        assert cfg.RTSP_STREAM == CAMERA['source_url']
+        assert cfg.FRAME_HEADERS['high_mount'] == 1
+        cfg = _registered(monkeypatch, {**CAMERA, 'source_config': {**source, 'high_mount': False}})
+        assert cfg.RTSP_STREAM == 'rtsp://cam/low'
+        assert 'high_mount' not in cfg.FRAME_HEADERS
+
     def test_identity_and_scope_come_from_cameras_table(self, monkeypatch):
         cfg = _registered(monkeypatch, CAMERA)
         assert cfg.CAMERA_ID == "3f1c-cam-uuid"

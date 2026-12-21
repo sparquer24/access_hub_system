@@ -18,7 +18,7 @@ import EmployeeAttendanceCalendar from '../components/organizations/tabs/Employe
 import StatCard from '../components/common/dashboard/StatCard';
 import AttendanceCorrectionModal from '../components/attendance/AttendanceCorrectionModal';
 import AttendanceCorrectionsList from '../components/attendance/AttendanceCorrectionsList';
-import { FileEdit, ClipboardList } from 'lucide-react';
+import { ClipboardList } from 'lucide-react';
 
 function EmployeeAttendance() {
   const { user } = useAuth();

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { employeeDashboardAPI } from '../services/employeeServices';
+import { TaskTimer } from '../components/tasks/TaskTime';
 import StatCard from '../components/common/dashboard/StatCard';
 import QuickActionButton from '../components/common/dashboard/QuickActionButton';
 import { AlertTriangle as LuAlertTriangle, Sparkles as LuSparkles } from 'lucide-react';
@@ -175,6 +176,7 @@ function EmployeeDashboard() {
           </div>
         )}
 
+        <TaskTimer />
         {/* Today's Status Banner */}
         {todayAttendance && (
           <div className={`rounded-lg p-3 mb-4 border-l-4 shadow-sm bg-ink-50 transition-all duration-300 ${todayAttendance.status === 'present'

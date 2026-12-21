@@ -1,22 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import {
   Building2,
-  Clock,
   QrCode,
-  UserCheck,
   UserPlus,
   ArrowRight,
   ArrowLeft,
   CheckCircle,
   Search,
-  Sparkles,
-  Phone,
-  User,
-  ShieldCheck,
-  RotateCcw,
-  Printer,
-  ChevronRight,
 } from 'lucide-react';
 import { QRCode } from 'antd';
 import moment from 'moment';
@@ -24,7 +15,6 @@ import { kioskService } from '../services/kioskService';
 
 export const VisitorKiosk = () => {
   const { orgCode } = useParams();
-  const navigate = useNavigate();
 
   // Selected or resolved organization identifier (defaults to IIT if none in URL)
   const identifier = orgCode || 'IIT';
@@ -147,7 +137,7 @@ export const VisitorKiosk = () => {
     if (!verifiedPassData?.pass_code) return;
     try {
       setVerifyingPass(true);
-      const res = await kioskService.checkInPass(verifiedPassData.pass_code, orgData?.organization?.id);
+      await kioskService.checkInPass(verifiedPassData.pass_code, orgData?.organization?.id);
       setSuccessData({
         visitor_name: verifiedPassData.visitor_name,
         pass_code: verifiedPassData.pass_code,

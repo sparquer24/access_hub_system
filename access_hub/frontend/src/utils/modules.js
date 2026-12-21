@@ -60,7 +60,7 @@ export const modulesFromFeatures = (enabledFeatures) => {
 
 /** Modules of an organization object from the API. */
 export const getOrgModules = (organization) => {
-  if (!organization) return { ...MISSING_KEY_DEFAULT, employee_attendance: false };
+  if (!organization || organization.is_active === false) return { ...MISSING_KEY_DEFAULT, employee_attendance: false };
   if (organization.modules && typeof organization.modules === 'object') {
     return { ...MISSING_KEY_DEFAULT, ...organization.modules };
   }

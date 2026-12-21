@@ -159,7 +159,7 @@ const NotificationBell = () => {
   const { success, error: showError, warning } = useToast();
 
   const userRole = (typeof user?.role === 'string' ? user?.role : user?.role?.name || '').toLowerCase();
-  const isManagerOrAdmin = ['org_admin', 'super_admin', 'manager'].includes(userRole);
+  const isManagerOrAdmin = ['org_admin', 'admin', 'super_admin', 'manager'].includes(userRole);
   const isSuperAdmin = userRole === 'super_admin';
   const canPush = PUSH_ROLES.includes(userRole);
   const organizationId = useBellOrganization(user, isSuperAdmin);
@@ -188,41 +188,16 @@ const NotificationBell = () => {
     }
   }, [user, isSuperAdmin, organizationId]);
 
-  const fetchNotifications = useCallback(async () => {
-    if (!user) return;
-    if (isSuperAdmin && !organizationId) {
-      setNotifications([]);
-      return;
-    }
-    try {
-      setLoading(true);
-      const params = { per_page: 30 };
-      if (filter === 'unread') {
-        params.is_read = false;
-      }
-      const resp = await notificationsService.list(params, organizationId);
-      const items = resp.data?.items || resp.data || [];
-      setNotifications(items);
-      if (resp.data?.unread_count !== undefined) {
-        setUnreadCount(resp.data.unread_count);
-      }
-    } catch (err) {
-      console.error('Failed to load notifications:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [user, filter, isSuperAdmin, organizationId]);
-
-  // Initial fetch and polling every 30s
-  useEffect(() => {
-    fetchUnreadCount();
-    const interval = setInterval(fetchUnreadCount, 30000);
-    return () => clearInterval(interval);
-  }, [fetchUnreadCount]);
-
-  // Realtime: the bell connects the shared socket itself, so new alerts arrive (and pop up)
-  // on every page, not only with the 30 s poll.
   const seenIds = useRef(new Set());
+  const latest = useRef(null);
+  const revision = useRef(0);
+  const remember = useCallback((id) => {
+    const seen = seenIds.current;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    if (seen.size > 500) seen.delete(seen.values().next().value);
+    return true;
+  }, []);
 
   const navigate = useNavigate();
 
@@ -243,16 +218,68 @@ const NotificationBell = () => {
 
   const announce = useCallback((notif) => {
     const isAlert = ALERT_TYPES.has(notif.type);
-    if (!isAlert && notif.type !== 'camera_offline') return;
+    if (!isAlert && notif.type !== 'camera_offline' && !isManagerOrAdmin) return;
     const text = [notif.title, notif.message].filter(Boolean).join(' — ');
     // A security alert's pop-up takes the admin straight to it
     const action = alertLink(notif) ? { label: 'Review alert', onClick: () => openAlert(notif) } : undefined;
     warning(text || 'New alert', isAlert ? 12000 : 8000, { action });
-    if (isAlert) {
+    if (isAlert || canPush) {
       playAlertSound();
       showBrowserNotification(notif);
     }
-  }, [warning, alertLink, openAlert]);
+  }, [warning, alertLink, openAlert, isManagerOrAdmin, canPush]);
+
+  useEffect(() => {
+    seenIds.current.clear();
+    latest.current = null;
+    setNotifications([]);
+    setUnreadCount(0);
+    setIsOpen(false);
+    return () => { revision.current += 1; };
+  }, [organizationId, user?.id]);
+
+  // Fetch the actual rows so a missed socket message can still trigger an alert.
+  // The first page establishes a baseline without replaying historical alerts.
+  const fetchNotifications = useCallback(async (silent = false) => {
+    if (!user || !organizationId) return;
+    const requestId = ++revision.current;
+    if (!silent) setLoading(true);
+    try {
+      const params = { per_page: 30 };
+      if (isOpen && filter === 'unread') params.is_read = false;
+      const resp = await notificationsService.list(params, organizationId);
+      if (requestId !== revision.current) return;
+      const items = resp.data?.items || [];
+      const previous = latest.current;
+      const reviewed = new Set();
+      for (const item of [...items].reverse()) {
+        if (item.alert_status === 'handled') reviewed.add(item.id);
+        if (remember(item.id) && previous !== null && item.created_at >= previous &&
+            !item.is_read && item.alert_status !== 'handled') announce(item);
+      }
+      latest.current = [previous || '', items[0]?.created_at || ''].sort().pop();
+      closeDesktopNotifications(reviewed);
+      setNotifications(items);
+      setUnreadCount(resp.data?.unread_count ?? 0);
+    } catch (err) {
+      console.error('Failed to load notifications:', err);
+    } finally {
+      if (requestId === revision.current) setLoading(false);
+    }
+  }, [user, organizationId, isOpen, filter, remember, announce]);
+
+  useEffect(() => {
+    if (!organizationId) return undefined;
+    const sync = () => fetchNotifications(true);
+    fetchNotifications(!isOpen);
+    const timer = setInterval(sync, 30000);
+    window.addEventListener('focus', sync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', sync);
+      revision.current += 1;
+    };
+  }, [fetchNotifications, isOpen, organizationId]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -263,12 +290,10 @@ const NotificationBell = () => {
       // Only the organization the bell shows (a super admin's socket may still be in
       // the alerts room of an organization they opened before)
       if (notif.organization_id && String(notif.organization_id) !== String(organizationId)) return;
-      // The backend sends each notification to the user, organization and alerts rooms
-      if (notif.id) {
-        if (seenIds.current.has(notif.id)) return;
-        seenIds.current.add(notif.id);
-        if (seenIds.current.size > 500) seenIds.current = new Set([notif.id]);
-      }
+      if (notif.user_id && notif.user_id !== user.id) return;
+      if (!remember(notif.id)) return;
+      revision.current += 1;
+      setLoading(false);
       setUnreadCount((prev) => prev + 1);
       setNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id).slice(0, 29)]);
       announce(notif);
@@ -279,6 +304,9 @@ const NotificationBell = () => {
     const handleNotificationsRead = (payload) => {
       if (!payload || String(payload.organization_id) !== String(organizationId)) return;
       const ids = new Set(payload.ids || []);
+      revision.current += 1;
+      setLoading(false);
+      ids.forEach(remember);
       setNotifications((prev) => prev.map((n) => (
         ids.has(n.id) || (payload.alert_id && n.data?.alert_id === payload.alert_id)
           ? { ...n, is_read: true, alert_status: 'handled' }
@@ -290,7 +318,7 @@ const NotificationBell = () => {
     const handleAlertHandled = (payload) => {
       if (!payload?.id || String(payload.organization_id) !== String(organizationId)) return;
       setNotifications((prev) => prev.map((n) => (
-        n.data?.alert_id === payload.id ? { ...n, alert_status: 'handled' } : n
+        n.data?.alert_id === payload.id ? { ...n, is_read: true, alert_status: 'handled' } : n
       )));
     };
 
@@ -302,14 +330,7 @@ const NotificationBell = () => {
       socketService.off('notifications_read', handleNotificationsRead);
       socketService.off('alert_handled', handleAlertHandled);
     };
-  }, [user, organizationId, announce, fetchUnreadCount]);
-
-  // Load list when dropdown opens or filter changes
-  useEffect(() => {
-    if (isOpen) {
-      fetchNotifications();
-    }
-  }, [isOpen, filter, fetchNotifications]);
+  }, [user, organizationId, announce, fetchUnreadCount, remember]);
 
   // Desktop alerts (browser push). Keeps this browser's subscription pointed at the
   // current admin and, for a super admin, at the organization they have open. Left
@@ -328,7 +349,7 @@ const NotificationBell = () => {
         if (!cancelled) setPushState('error');
       });
     return () => { cancelled = true; };
-  }, [user?.id, canPush, isSuperAdmin, organizationId]);
+  }, [user, canPush, isSuperAdmin, organizationId]);
 
   const turnPushOn = async () => {
     setPushBusy(true);
@@ -386,7 +407,7 @@ const NotificationBell = () => {
   const handleMarkAsRead = async (notif) => {
     if (notif.is_read) return;
     try {
-      await notificationsService.markRead(notif.id);
+      await notificationsService.markRead(notif.id, organizationId);
       setNotifications((prev) =>
         prev.map((n) => (n.id === notif.id ? { ...n, is_read: true } : n))
       );
@@ -425,6 +446,7 @@ const NotificationBell = () => {
   };
 
   if (!user) return null;
+  const visible = filter === 'unread' ? notifications.filter((n) => !n.is_read) : notifications;
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -558,7 +580,7 @@ const NotificationBell = () => {
           <div className="max-h-96 overflow-y-auto divide-y divide-gray-100">
             {loading ? (
               <div className="p-8 text-center text-xs text-gray-400">Loading notifications...</div>
-            ) : notifications.length === 0 ? (
+            ) : visible.length === 0 ? (
               <div className="p-8 text-center">
                 <Bell className="w-8 h-8 text-gray-300 mx-auto mb-2" />
                 <p className="text-sm font-medium text-gray-700">No notifications</p>
@@ -567,7 +589,7 @@ const NotificationBell = () => {
                 </p>
               </div>
             ) : (
-              notifications.map((n) => (
+              visible.map((n) => (
                 <div
                   key={n.id}
                   onClick={() => handleOpen(n)}

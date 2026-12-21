@@ -33,10 +33,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 os.environ['DATABASE_URL'] = 'sqlite:///:memory:'
 os.environ.setdefault('SECRET_KEY', 'test-secret-key')
 os.environ.setdefault('JWT_SECRET_KEY', 'test-secret-key')
-os.environ.setdefault('INTERNAL_SERVICE_KEY', 'test-service-key')
+os.environ['INTERNAL_SERVICE_KEY'] = 'test-service-key'  # forced: a shell/.env copy must not leak in
 # No background camera-health sweep against the throwaway test database
 os.environ['CAMERA_HEALTH_SWEEP_SECONDS'] = '0'
 os.environ['EVENT_PAYMENT_SYNC_SECONDS'] = '0'
+os.environ['ONBOARDING_RETENTION_SWEEP_SECONDS'] = '0'
 
 from app import create_app, db
 from app.models import User, Role, Organization, Department

@@ -91,6 +91,34 @@ def _is_internal_ip(ip):
     return ip.version == 4 and any(ip in net for net in _attached_networks())
 
 
+def _legacy_ipv4(host):
+    """IPv4 written the old inet_aton way (one to four numbers, decimal/octal/hex), or None.
+    Parsed here so the check doesn't depend on whether this OS's resolver accepts them."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    numbers = []
+    for part in parts:
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+            numbers.append(int(part, 16))
+        elif re.fullmatch(r"0[0-7]*", part):
+            numbers.append(int(part, 8))
+        elif re.fullmatch(r"[1-9][0-9]*", part):
+            numbers.append(int(part))
+        else:
+            return None
+    value = 0
+    for n in numbers[:-1]:
+        if not 0 <= n <= 255:
+            return None
+        value = (value << 8) | n
+    last_bits = 8 * (5 - len(numbers))
+    if not 0 <= numbers[-1] < (1 << last_bits):
+        return None
+    value = (value << last_bits) | numbers[-1]
+    return ipaddress.IPv4Address(value)
+
+
 def is_internal_target(host):
     """True when host is (or resolves to) this server or the stack's internal network."""
     host = (host or "").strip().lower().rstrip(".")
@@ -101,7 +129,11 @@ def is_internal_target(host):
     try:
         return _is_internal_ip(ipaddress.ip_address(host))
     except ValueError:
-        pass  # a name: check what it resolves to (also catches 2130706433, 0x7f.1, ...)
+        pass
+    legacy = _legacy_ipv4(host)
+    if legacy is not None:  # 2130706433, 0x7f.1, 017700000001: the resolver would read these as IPv4
+        return _is_internal_ip(legacy)
+    # a name: check what it resolves to
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError):

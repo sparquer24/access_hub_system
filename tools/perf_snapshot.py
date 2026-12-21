@@ -51,6 +51,11 @@ RABBIT = f"http://localhost:{_env('RABBITMQ_UI_HOST_PORT', '15672')}/api"
 RABBIT_AUTH = "Basic " + base64.b64encode(
     f"{_env('RABBITMQ_USER')}:{_env('RABBITMQ_PASSWORD')}".encode()).decode()
 FRAME_QUEUES = ("frames_queue", "object_detection")
+
+
+def _is_frame_queue(name):
+    """frames_queue, object_detection, and with RECOGNIZER_SHARDS=N its object_detection_0 ... queues."""
+    return name in FRAME_QUEUES or (name.startswith("object_detection_") and name[17:].isdigit())
 REDIS_DB = "2"
 
 
@@ -72,7 +77,7 @@ def queue_stats(peek=True):
     except Exception as e:
         return [{"error": f"RabbitMQ unreachable: {e}"}]
     for q in queues:
-        if q["name"] not in FRAME_QUEUES:
+        if not _is_frame_queue(q["name"]):
             continue
         stats = q.get("message_stats", {})
         row = {

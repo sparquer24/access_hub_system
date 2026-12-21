@@ -164,6 +164,26 @@ def test_internal_api_accepts_service_key(client, world):
     assert res.get_json()["data"][0]["source_url"].startswith("rtsp://admin:secret@")
 
 
+def test_internal_camera_list_can_be_limited_to_some_organizations(client, world):
+    loc2 = Location(organization_id=world["org2"], name="Gate 2", location_type="BOTH")
+    db.session.add(loc2)
+    db.session.flush()
+    db.session.add(Camera(organization_id=world["org2"], location_id=loc2.id, name="Second Org Gate",
+                          camera_type="CCTV", source_type="RTSP_STREAM", source_url="rtsp://10.0.0.9/live"))
+    db.session.commit()
+    headers = {"X-Service-Key": "test-service-key"}
+
+    def ids(query):
+        res = client.get(f"/api/internal/cameras/active{query}", headers=headers)
+        assert res.status_code == 200
+        return {c["organization_id"] for c in res.get_json()["data"]}
+
+    assert ids("") == {world["org1"], world["org2"]}
+    assert ids(f"?organization_ids={world['org2']}") == {world["org2"]}
+    assert ids(f"?organization_ids={world['org1']},{world['org2']}") == {world["org1"], world["org2"]}
+    assert ids("?organization_ids=nobody") == set()
+
+
 # ── Socket.IO organization rooms ────────────────────────────────────────────
 
 def _socket(app, client):

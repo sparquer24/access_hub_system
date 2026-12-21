@@ -137,9 +137,18 @@ const FloorLogs = ({
         fetchLogs({ silent: true });
       }, 2000);
     };
+    const onReview = (payload) => {
+      if (payload?.id && payload.organization_id === organizationId) {
+        setData((prev) => ({ ...prev, logs: prev.logs.map((log) => (
+          log.alert_id === payload.id ? { ...log, alert_status: 'handled' } : log
+        )) }));
+      }
+    };
+    socketService.on('alert_handled', onReview);
     socketService.on('floor_log', onMovement);
     return () => {
       socketService.off('floor_log', onMovement);
+      socketService.off('alert_handled', onReview);
       if (refreshTimer.current) {
         clearTimeout(refreshTimer.current);
         refreshTimer.current = null;
@@ -338,7 +347,9 @@ const FloorLogs = ({
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          {unauthorized ? (
+                          {log.access_status === 'unverified' ? (
+                            <span className="text-amber-700">Face unclear · review needed</span>
+                          ) : unauthorized ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">
                               <ShieldAlert className="w-3.5 h-3.5" /> Not allowed
                             </span>

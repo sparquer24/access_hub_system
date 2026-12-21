@@ -98,7 +98,8 @@ def basic_health_check():
 
 @health_bp.route('/detailed', methods=['GET'])
 @jwt_required()
-@role_required(['super_admin', 'org_admin'])
+# Platform-wide counts, host memory/disk and raw database errors: not for tenant admins.
+@role_required(['super_admin'])
 def detailed_health_check():
     """Detailed health check with system metrics"""
     try:
@@ -226,13 +227,12 @@ def system_stats():
         
         # User role statistics
         try:
-            from app.models.user_role import UserRole
             from app.models.role import Role
             
             role_stats = {}
             roles = db.session.query(Role).all()
             for role in roles:
-                count = db.session.query(UserRole).filter(UserRole.role_id == role.id).count()
+                count = db.session.query(User).filter(User.role_id == role.id).count()
                 role_stats[role.name] = count
             
             stats['user_stats'] = {

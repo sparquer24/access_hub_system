@@ -6,6 +6,10 @@
 # total (DETECTOR_REPLICAS x DETECTOR_TORCH_THREADS). Override any value in .env.
 services:
   object_detector:
+    build:
+      args:
+        # CPU torch (about 200 MB) instead of PyPI's CUDA build (about 3 GB of NVIDIA libraries)
+        TORCH_INDEX: https://download.pytorch.org/whl/cpu
     deploy: !override
       replicas: ${DETECTOR_REPLICAS:-3}
     environment:

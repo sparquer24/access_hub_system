@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <title>Employee onboarding · AccessHub design preview</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="logo">
+        <svg width="34" height="36" viewBox="0 0 36 38" aria-hidden="true">
+          <defs><linearGradient id="pink" x2="1" y2="1"><stop stop-color="#dc2678"/><stop offset="1" stop-color="#9333ea"/></linearGradient></defs>
+          <path fill="url(#pink)" d="M18 1 34 7v11q0 12-16 19Q2 30 2 18V7Z"/>
+          <path stroke="#fff" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round" d="m10 24 8-15 8 15m-11-4h6"/>
+        </svg>
+        AccessHub
+      </div>
+      <span class="org">Cedar Works</span>
+      <nav aria-label="Preview as">
+        <button data-action="admin">Admin</button>
+        <button data-action="employee">Employee</button>
+      </nav>
+    </div>
+  </header>
+  <div class="demo">Design preview · Use sample data only. Reload to reset.</div>
+  <main class="wrap" id="content"></main>
+  <div role="status" id="status"></div>
+</body>
+</html>

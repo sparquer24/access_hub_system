@@ -75,6 +75,62 @@ def walking_group(turned=()):
     return people
 
 
+@pytest.mark.parametrize('visitors', [False, True])
+def test_twenty_faces_all_checked_and_recorded_under_a_tight_budget(visitors):
+    people = [Person(i + 1, enrolled=True, x=140 + 185 * (i % 5), y=110 + 125 * (i // 5),
+                     size=65, vy=18) for i in range(20)]
+    proc = make_proc()
+    proc.budget.limit = lambda: 1
+    m = simulate(proc, fp_module, frame_meta, people, crowd_mode=True, seconds=2, noise=(0.01, 0.02),
+                 visitors=visitors)
+    assert m.max_aligned_per_frame == 20
+    assert m.wrong_events == []
+    assert sorted(m.events) == sorted(f'p{i}' for i in range(1, 21))
+
+
+def test_twenty_unknown_tracks_have_distinct_events(monkeypatch):
+    import numpy as np
+    proc = make_proc()
+    sender = MagicMock()
+    monkeypatch.setattr(fp_module, 'record_visitor_alert', sender)
+    meta = {**frame_meta({}, 'VMS_A_01_entry_100'), 'camera_id': 'c1', 'organization_id': 'org1'}
+    tracks = [Track(i, (10, 20, 30, 40), 100) for i in range(20)]
+    results = [{'status': 'unknown', 'bbox': [20, 30, 20, 20]} for _ in tracks]
+    for _ in range(2):
+        proc._record_events('VMS', meta, results, np.zeros((80, 90, 3), dtype=np.uint8), tracks)
+    assert sender.call_count == 20
+    assert len({call.kwargs['track_key'] for call in sender.call_args_list}) == 20
+
+
+def test_moving_people_without_faces_get_one_photo_each_and_static_object_none(monkeypatch):
+    import numpy as np
+    import base64
+    proc = make_proc()
+    sender = MagicMock()
+    monkeypatch.setattr(fp_module, 'record_visitor_alert', sender)
+    attendance = MagicMock()
+    monkeypatch.setattr(fp_module, 'record_attendance_event', attendance)
+    image = np.zeros((300, 1000, 3), dtype=np.uint8)
+    for t, shift, jitter in [(100, 0, 0), (100.5, 6, 2), (101, 12, -2), (102, 18, 0), (103, 18, 1)]:
+        bodies = [[10 + i * 50, 50 + shift, 45 + i * 50, 230 + shift] for i in range(18)]
+        bodies.append([920 + jitter, 50, 980 + jitter, 230])
+        meta = {**frame_meta({}, f'AMS_A_01_entry_{t}'), 'camera_id': 'c1', 'organization_id': 'org1',
+                'person_bboxes': bodies, 'person_evidence': True}
+        proc.process_faces('frame', image, [], meta)
+        live = meta.get('_live_body_results', [])
+        assert [b['box'] for b in live] == (bodies[:-1] if t >= 102 else [])
+        assert all(b['status'] == 'unverified' and b['person_id'] is None for b in live)
+        if t < 102:
+            sender.assert_not_called()
+    sender.assert_not_called()
+    proc.flush_events(force=True)
+    assert sender.call_count == 18
+    assert len({call.kwargs['track_key'] for call in sender.call_args_list}) == 18
+    assert all(base64.b64decode(call.kwargs['snapshot']).startswith(b'\xff\xd8') for call in sender.call_args_list)
+    assert not image.any()
+    attendance.assert_not_called()
+
+
 def crossing_groups():
     """Two groups of 5 cross each other in front of the camera; the nearer group hides the other."""
     people = []

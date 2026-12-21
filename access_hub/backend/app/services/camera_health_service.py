@@ -22,7 +22,8 @@ from flask import current_app
 from sqlalchemy import and_, func
 
 from ..extensions import db, socketio
-from ..models import Camera, CameraLog
+from ..models import Camera, CameraLog, Organization
+from ..utils.scaling import Leader
 from .camera_log_service import CameraLogService
 from .camera_runtime_service import CameraRuntimeService
 
@@ -88,7 +89,8 @@ class CameraHealthService:
             return result
         now = now or datetime.utcnow()
 
-        cameras = (Camera.query
+        cameras = (Camera.query.join(Camera.organization)
+                   .filter(Organization.is_active.is_(True), Organization.deleted_at.is_(None))
                    .filter(Camera.deleted_at.is_(None), Camera.is_active.is_(True),
                            Camera.source_url.isnot(None), Camera.source_url != '')
                    .all())
@@ -187,16 +189,19 @@ def _sweep_forever(app):
     interval = _env_int('CAMERA_HEALTH_SWEEP_SECONDS', 60)
     # Let the camera manager report in after a restart before judging anything
     socketio.sleep(interval)
+    leader = Leader('camera_health', ttl_seconds=interval * 2 + 30)
     while True:
         started = time.time()
-        with app.app_context():
-            try:
-                CameraHealthService.sweep()
-            except Exception:
-                db.session.rollback()
-                current_app.logger.exception('[CAMERA_HEALTH] sweep failed')
-            finally:
-                db.session.remove()
+        # One worker sweeps: a sweep from each would notify everybody once per worker
+        if leader.held():
+            with app.app_context():
+                try:
+                    CameraHealthService.sweep()
+                except Exception:
+                    db.session.rollback()
+                    current_app.logger.exception('[CAMERA_HEALTH] sweep failed')
+                finally:
+                    db.session.remove()
         socketio.sleep(max(5, interval - (time.time() - started)))
 
 

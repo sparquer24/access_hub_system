@@ -14,6 +14,8 @@ from .camera_log import CameraLog
 from .face_embedding import FaceEmbedding
 from .presence_event import PresenceEvent
 from .attendance import AttendanceRecord
+from .task_session import TaskSession
+from .onboarding import Onboarding, OnboardingFile
 from .leave_request import LeaveRequest
 from .attendance_change_request import AttendanceChangeRequest
 from .audit_log import AuditLog
@@ -46,6 +48,9 @@ __all__ = [
     "FaceEmbedding",
     "PresenceEvent",
     "AttendanceRecord",
+    "TaskSession",
+    "Onboarding",
+    "OnboardingFile",
     "LeaveRequest",
     "AttendanceChangeRequest",
     "AuditLog",

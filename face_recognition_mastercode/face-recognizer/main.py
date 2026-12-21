@@ -4,6 +4,7 @@ import time
 import pika  # type: ignore
 import config  # type: ignore
 from core.consumer import FrameProcessor
+from core.shard_lease import LeaseLost, ShardLease
 from utils.gpu_probe import gpu_responds
 from utils.logger import setup_logger
 from utils.stall_watchdog import StallWatchdog
@@ -52,19 +53,59 @@ def _stop_on_sigterm(signum, frame):
     raise SystemExit(0)
 
 
+def make_lease():
+    """A shard lease when cameras are split over several recognizers, else None."""
+    if config.RECOGNIZER_SHARDS <= 1:
+        return None
+    if not config.EVENT_GATE_REDIS_URL:
+        raise RuntimeError("RECOGNIZER_SHARDS > 1 needs EVENT_GATE_REDIS_URL (the shard leases live in Redis)")
+    import redis  # type: ignore
+    client = redis.Redis.from_url(config.EVENT_GATE_REDIS_URL, socket_timeout=2, socket_connect_timeout=2)
+    return ShardLease(client, config.RECOGNIZER_SHARDS, config.SHARD_LEASE_SECONDS)
+
+
+def wait_for_shard(lease):
+    """Block until a shard is free (extra replicas stay on standby); returns its input queue."""
+    warned = False
+    while True:
+        try:
+            shard = lease.claim()
+        except Exception as e:
+            shard = None
+            logger.warning(f"Could not reach Redis to claim a shard: {e}")
+        if shard is not None:
+            logger.info(f"Serving recognizer shard {shard} of {config.RECOGNIZER_SHARDS}")
+            return f"{config.INPUT_QUEUE}_{shard}"
+        if not warned:
+            logger.info("Every shard has a recognizer; waiting as a standby")
+            warned = True
+        time.sleep(_RECONNECT_DELAY)
+
+
 if __name__ == "__main__":
     logger.info("Starting Face Recognition consumer...")
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
     check_gpu()
     # One watchdog for the process, shared by every reconnect's consumer
     watchdog = StallWatchdog("face_recognizer", config.RECOGNIZE_STALL_SECONDS, logger).start()
-    while True:
-        try:
-            consumer = FrameProcessor(watchdog=watchdog)
-            consumer.start()
-        except (pika.exceptions.AMQPConnectionError, OSError) as e:
-            logger.warning(f"Lost RabbitMQ connection: {e}. Reconnecting in {_RECONNECT_DELAY}s...")
-            time.sleep(_RECONNECT_DELAY)
-        except Exception as e:
-            logger.exception(f"Unexpected fatal error: {e}. Restarting in {_RECONNECT_DELAY}s...")
-            time.sleep(_RECONNECT_DELAY)
+    lease = make_lease()
+    input_queue = config.INPUT_QUEUE
+    try:
+        while True:
+            try:
+                if lease is not None and lease.shard is None:
+                    input_queue = wait_for_shard(lease)
+                consumer = FrameProcessor(watchdog=watchdog, input_queue=input_queue, lease=lease)
+                consumer.start()
+            except LeaseLost as e:
+                logger.warning(f"Lost the recognizer shard ({e}); claiming one again")
+            except (pika.exceptions.AMQPConnectionError, OSError) as e:
+                logger.warning(f"Lost RabbitMQ connection: {e}. Reconnecting in {_RECONNECT_DELAY}s...")
+                time.sleep(_RECONNECT_DELAY)
+            except Exception as e:
+                logger.exception(f"Unexpected fatal error: {e}. Restarting in {_RECONNECT_DELAY}s...")
+                time.sleep(_RECONNECT_DELAY)
+    finally:
+        # SIGTERM (docker stop) arrives as SystemExit: hand the shard to a standby right away
+        if lease is not None:
+            lease.release()

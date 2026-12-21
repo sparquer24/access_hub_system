@@ -9,7 +9,7 @@ from services import qdrant_client  # type: ignore
 from services.db_client import record_attendance_event, record_visitor_alert, record_presence_event  # type: ignore
 from services.anti_spoof import load_anti_spoof  # type: ignore
 from core.event_gate import EventGate, RedisEventGate  # type: ignore
-from core.snapshot import snapshot_crop, encode_snapshot  # type: ignore
+from core.snapshot import snapshot_crop, encode_snapshot, boxed_person_snapshot  # type: ignore
 from core.face_quality import assess  # type: ignore
 from core.face_tracker import FaceTracker, UNKNOWN, head_fit, _iou as _box_iou  # type: ignore
 from core.face_budget import FaceBudget  # type: ignore
@@ -142,6 +142,7 @@ class FaceProcessor:
         self.snapshot_hold = SNAPSHOT_HOLD_SECONDS
         self.clock = time.monotonic
         self._held = []
+        self._pending_evidence = []
         # Why the last frame's recognition failed (embedding / search error), None when it worked
         self.last_error = None
 
@@ -219,7 +220,8 @@ class FaceProcessor:
                 continue
             to_check.append(i)
 
-        to_check = self._within_budget(to_check, tracks, boxes, ts_now)
+        if not meta.get("crowd_mode"):
+            to_check = self._within_budget(to_check, tracks, boxes, ts_now)
         work_started = time.perf_counter()
         for i in to_check:
             bbox, box, track, p_box = bboxes[i], boxes[i], tracks[i], paired_persons.get(i)
@@ -278,6 +280,14 @@ class FaceProcessor:
             if bbox and box is not None and track is not None:
                 x1, y1, x2, y2 = box
                 results[i] = self._track_result(project_name, track, bbox, image[y1:y2, x1:x2])
+                if i in paired_persons:
+                    results[i]["body_box"] = paired_persons[i]
+                    result = results[i]
+                    if meta.get("person_evidence") and (result.get("pending") or result.get("body_only") or
+                            result.get("not_a_face") or (result.get("no_event") and result["status"] == "unknown")):
+                        result.pop("not_a_face", None)
+                        result["evidence"] = self._person_evidence(meta, image, track, paired_persons[i])
+                        result["status"] = "unverified"
                 self._note_confirmation(project_name, meta, track, results[i])
 
         self._record_events(project_name, meta, results, image, tracks)
@@ -413,6 +423,35 @@ class FaceProcessor:
                      self.budget.cost_ms)
         return sorted(chosen)
 
+    @staticmethod
+    def _anonymous_key(track):
+        return f"{track.first_seen:.6f}-{track.id}"
+
+    def _person_evidence(self, meta, image, track, box):
+        """Keep one anonymous observation per persistent track, never an attendance event."""
+        track.person_frames += 1
+        if not track.has_face_evidence and not track.body_moved:
+            return False
+        if (track.evidence_sent or track.recorded or not meta.get("camera_id")
+                or track.person_frames < 2 or meta["timestamp"] - track.first_seen < 1.0):
+            return False
+        try:
+            photo = boxed_person_snapshot(image, box)
+            if not photo:
+                return False
+            send = partial(record_visitor_alert,
+                visitor_id="unknown", event_type="person_unverified", camera_floor=meta["camera_floor"],
+                ts=_to_datetime(track.first_seen), camera_id=meta["camera_id"],
+                organization_id=meta["organization_id"], snapshot=photo, track_key=self._anonymous_key(track))
+            # Allow a face decision and its best-photo hold to finish first.
+            # Keep only the encoded crop, never the original camera frame.
+            self._pending_evidence.append((self.clock() + self.snapshot_hold + 3, track, send))
+            track.evidence_sent = True
+            return False
+        except Exception:
+            logger.exception("Failed to capture person evidence for track %s", track.id)
+            return False
+
     def _process_unmatched_bodies(self, project_name, meta, image, person_bboxes, used_indices, face_tracks,
                                   face_boxes=None):
         """Follow person-detector boxes with no face; returns the ids of the tracks they updated."""
@@ -426,6 +465,9 @@ class FaceProcessor:
         live_bodies = []
         for idx, pbox, track in zip(unmatched_idx, unmatched, body_tracks):
             if track is None:
+                continue
+            if meta.get("person_evidence") and not (track.has_face_evidence or track.body_moved):
+                track.person_frames += 1
                 continue
             body_vec = None
             if self.recent_bodies.enabled:
@@ -443,7 +485,7 @@ class FaceProcessor:
                 self._vote_recent_body(project_name, meta, track, body_vec)
                 identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
             px1, py1, px2, py2 = [int(v) for v in pbox]
-            if identity is not None:
+            if identity is not None and (not meta.get("person_evidence") or self._face_confirmed(track)):
                 kind, person_id = identity
                 score = track.mean_score(identity)
                 live_bodies.append({
@@ -456,8 +498,12 @@ class FaceProcessor:
                     "event": False,
                     "track_id": track.id,
                 })
-            # Do not emit 'verifying'/'unknown' boxes for faceless body detections (chairs, plants,
-            # or people facing away who have never been identified); keep the silent body track only.
+            elif meta.get("person_evidence"):
+                live_bodies.append({
+                    "box": [px1, py1, px2, py2], "status": "unverified", "track_id": track.id,
+                    "person_type": None, "person_id": None, "score": None,
+                    "event": self._person_evidence(meta, image, track, pbox),
+                })
         if live_bodies:
             meta["_live_body_results"] = live_bodies
         return {t.id for t in body_tracks if t is not None}
@@ -1095,8 +1141,8 @@ class FaceProcessor:
 
     def _record_events(self, project_name, meta, results, image, tracks=None):
         """
-        Feed this frame's decided identities to the event gate (each identity once per
-        frame, so two strangers in one frame don't count as two sightings of "unknown")
+        Feed decided identities to the event gate. Distinct anonymous tracks must
+        neither confirm one another nor suppress one another during cooldown.
         and record the events it lets through (sent after SNAPSHOT_HOLD_SECONDS, see _hold).
         """
         tracks = tracks or [None] * len(results)
@@ -1105,12 +1151,26 @@ class FaceProcessor:
         for idx, result in enumerate(results):
             identity = self._identity(project_name, result)
             if identity is not None:
+                if identity[0] in ("unknown", "spoof") and tracks[idx] is not None:
+                    identity = (identity[0], self._anonymous_key(tracks[idx]))
                 by_identity.setdefault(identity, []).append(idx)
 
         for (kind, identity), indices in by_identity.items():
             if kind == "spoof" and not ANTI_SPOOF_ALERT:
                 continue
             unknown_like = kind in ("unknown", "spoof")
+            key = (kind, identity, camera_key)
+            visit = None
+            if self.event_once and not unknown_like and self.events.cooldown > 0:
+                key = (kind, identity, meta.get("organization_id"), camera_key)
+                visit = (key, meta["timestamp"])
+                if self.events.present(*visit):
+                    for i in indices:
+                        if tracks[i] is not None:
+                            tracks[i].evidence_sent = True
+                            tracks[i].visit_confirmed = True
+                    self._count_blocked_repeat(meta, tracks, indices, (kind, identity), False)
+                    continue
             if self.event_once:
                 # A track that already recorded this identity never records it again: the repeat
                 # would carry the same arrival time (track.first_seen) and say nothing new.
@@ -1119,7 +1179,6 @@ class FaceProcessor:
                     self._count_blocked_repeat(meta, tracks, indices, (kind, identity), unknown_like)
                     continue
                 indices = fresh
-            key = (kind, identity, camera_key)
             if unknown_like:
                 first_seen = self.events.observe(key, meta["timestamp"], cooldown=self.unknown_cooldown)
             else:
@@ -1142,7 +1201,7 @@ class FaceProcessor:
                         None if track is None else track.id, meta["timestamp"] - first_seen)
             self._hold(send, image, results[best], track,
                        UNKNOWN if kind == "unknown" else (None if kind == "spoof" else (kind, identity)),
-                       record_key=(kind, identity))
+                       record_key=(kind, identity), visit=visit)
 
     def _count_blocked_repeat(self, meta, tracks, indices, key, unknown_like):
         """
@@ -1183,15 +1242,15 @@ class FaceProcessor:
             looks_like = counts.most_common(1)[0][0] if counts else None
             logger.warning("[SPOOF] Face on a photo/screen at camera %s (liveness %.2f, resembles %s)",
                            meta["camera_key"], result.get("liveness") or 0.0, looks_like)
-            return partial(alert, visitor_id="unknown", event_type="spoof")
+            return partial(alert, visitor_id="unknown", event_type="spoof", track_key=identity)
         if kind == "unknown":
             # The snapshot is the alert's preview in the web app
-            return partial(alert, visitor_id="unknown", event_type="unauthorized")
+            return partial(alert, visitor_id="unknown", event_type="unauthorized", track_key=identity)
         return partial(alert, visitor_id=identity, event_type="authorised")
 
     # ── held events: wait a moment for a better snapshot ─────────────────────
 
-    def _hold(self, send, image, result, track, identity=None, record_key=None):
+    def _hold(self, send, image, result, track, identity=None, record_key=None, visit=None):
         """
         Send the event after snapshot_hold seconds, with the best view its track has by
         then of `identity` (a face that matched them; any view for a spoof): people are
@@ -1206,7 +1265,7 @@ class FaceProcessor:
             except Exception as e:
                 logger.warning(f"Could not cut snapshot: {e}")
         held = {"due": self.clock() + self.snapshot_hold, "send": send, "track": track, "fallback": fallback,
-                "identity": identity, "record_key": record_key}
+                "identity": identity, "record_key": record_key, "visit": visit}
         if self.snapshot_hold > 0:
             self._held.append(held)
         else:
@@ -1214,15 +1273,21 @@ class FaceProcessor:
 
     def flush_events(self, force=False):
         """Send the held events whose wait is over (all of them with force, e.g. on shutdown)."""
-        if not self._held:
-            return
         now = self.clock()
         due = [h for h in self._held if force or h["due"] <= now]
-        if not due:
-            return
         self._held = [h for h in self._held if not (force or h["due"] <= now)]
         for held in due:
             self._send(held)
+        pending, self._pending_evidence = self._pending_evidence, []
+        for deadline, track, send in pending:
+            if not force and now < deadline:
+                self._pending_evidence.append((deadline, track, send))
+            elif not track.recorded and not getattr(track, 'visit_confirmed', False):
+                try:
+                    track.evidence_sent = send() is not False
+                except Exception:
+                    track.evidence_sent = False
+                    logger.exception("Could not send person evidence for track %s", track.id)
 
     @staticmethod
     def _snapshot(track, identity):
@@ -1230,13 +1295,15 @@ class FaceProcessor:
             return None
         return track.best_crop if identity is None else track.snapshot_for(identity)
 
-    @staticmethod
-    def _send(held):
+    def _send(self, held):
         crop = FaceProcessor._snapshot(held["track"], held.get("identity"))
         if crop is None:
             crop = held["fallback"]
         try:
-            held["send"](snapshot=encode_snapshot(crop))
+            if held["send"](snapshot=encode_snapshot(crop)) is False:
+                raise RuntimeError("Event was not accepted by Access Hub")
+            if held.get("visit"):
+                self.events.present(*held["visit"], accepted=True)
         except Exception as e:
             # One failed event must not drop the others
             logger.error(f"Could not record event: {e}")
