@@ -75,17 +75,6 @@ class ObjectDetector:
             except Exception as e:
                 logger.warning(f"Person detector unavailable ({e}); continuing with face-only detection")
                 self.person_model = None
-        if self.person_model is None:
-            # Said loudly: without person boxes the recognizer can't follow people whose face is
-            # never seen, so there are no "person left without face" alerts.
-            why = (f"PERSON_DETECTOR_ENABLED=auto skips it on CPU ({device})" if PERSON_DETECTOR_ENABLED == "auto"
-                   and not person_enabled else f"PERSON_DETECTOR_ENABLED={PERSON_DETECTOR_ENABLED}"
-                   if not person_enabled else "it failed to load")
-            logger.warning(f"Person detector OFF: {why}. Faces only: people whose face is never seen are not "
-                           f"tracked and raise no 'left without face' alert. Set PERSON_DETECTOR_ENABLED=true "
-                           f"to turn it on (a second model: measure the FPS first).")
-        else:
-            logger.info(f"Person detector ON (conf {PERSON_DETECT_CONF}, imgsz {PERSON_DETECT_IMGSZ})")
 
     @property
     def uses_gpu(self):

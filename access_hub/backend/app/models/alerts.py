@@ -2,10 +2,6 @@ from ..extensions import db
 from datetime import datetime
 import uuid
 
-# A confirmed person left a camera's view without their face ever being usable
-NO_FACE_ALERT = "person_no_face"
-NO_FACE_NAME = "Person (face not seen)"
-
 
 class Alert(db.Model):
     """
@@ -13,7 +9,6 @@ class Alert(db.Model):
     DS inserts alerts here. Backend/frontend later updates handling fields.
     """
     __tablename__ = "alerts"
-    __table_args__ = (db.Index("uq_alerts_dedup_key", "dedup_key", unique=True),)
 
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
 
@@ -35,11 +30,6 @@ class Alert(db.Model):
     # Further sightings of the same person at the same camera while unhandled
     sighting_count = db.Column(db.Integer, nullable=False, default=1, server_default="1")
     last_seen_at = db.Column(db.DateTime, nullable=True)
-    # The person's tracking session (face recognizer), for camera alerts about one person's visit:
-    # unknown person, spoof, person left without face. dedup_key = "<camera>:<session>:<type>" is
-    # unique, so one visit raises each kind of alert at most once, whatever retries or replays.
-    session_id = db.Column(db.String(64), nullable=True, index=True)
-    dedup_key = db.Column(db.String(160), nullable=True)
 
     # Alert payload
     alert_type = db.Column(db.String(50), nullable=False)   # e.g., unauthorized, blacklist_hit, overstay, etc.
@@ -69,11 +59,6 @@ class Alert(db.Model):
     employee = db.relationship("Employee", foreign_keys=[employee_id])
     camera = db.relationship("Camera", backref="alerts")
     location = db.relationship("Location", foreign_keys=[location_id])
-    tracking_session = db.relationship(
-        "PersonTrackingSession",
-        primaryjoin="foreign(Alert.session_id) == PersonTrackingSession.session_id",
-        viewonly=True, uselist=False,
-    )
 
     def to_dict(self):
         return {
@@ -81,8 +66,7 @@ class Alert(db.Model):
             "organization_id": self.organization_id,
             "visitor_id": self.visitor_id,
             "visitor_name": (self.visitor.name if self.visitor
-                             else self.employee.full_name if self.employee
-                             else NO_FACE_NAME if self.alert_type == NO_FACE_ALERT else "Unknown Visitor"),
+                             else self.employee.full_name if self.employee else "Unknown Visitor"),
             "employee_id": self.employee_id,
             "severity": self.severity,
             "camera_id": self.camera_id,
@@ -100,14 +84,7 @@ class Alert(db.Model):
             "handled_at": self.handled_at.isoformat() if self.handled_at else None,
             "annotated_image_base64": self.annotated_image_base64,
             "created_at": self.created_at.isoformat() if self.created_at else None,
-            "session_id": self.session_id,
-            "tracking": self.tracking_summary(),
         }
-
-    def tracking_summary(self):
-        """The tracking session behind the alert (entry, exit, time in view, face detection), or None."""
-        s = self.tracking_session if self.session_id else None
-        return s.summary() if s is not None else None
 
     def __repr__(self):
         return f"<Alert {self.id} type={self.alert_type} status={self.alert_status}>"

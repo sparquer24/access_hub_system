@@ -24,7 +24,6 @@ from .visitor import (
 from .lpr import LPRLog, LPRHotlist, LPRWhitelist
 from .alerts import Alert
 from .floor_log import FloorLog
-from .person_session import PersonTrackingSession
 from .holiday import Holiday
 from .notification import Notification
 from .push_subscription import PushSubscription
@@ -59,7 +58,6 @@ __all__ = [
     "LPRWhitelist",
     "Alert",
     "FloorLog",
-    "PersonTrackingSession",
     "Holiday",
     "Notification",
     "PushSubscription",

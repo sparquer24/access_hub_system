@@ -110,37 +110,6 @@ Performance profiles:
 - `docker-compose.lowres.yml`: small machines.
 - `.env`: individual values such as `MAX_FPS`, `DETECTOR_REPLICAS` and `MOTION_GATE_ENABLED`.
 
-### Person tracking and alerts
-
-Every person a camera sees gets a tracking ID (for example `CAM1a2b3c4d-MJ0K9Q-P000124`). The
-ID lasts from entry to a confirmed exit, and it is unique across cameras and restarts. When
-the person leaves, the face recognizer decides the visit's outcome:
-
-| Outcome | Meaning | Alert |
-|---|---|---|
-| `recognized` | a registered face matched | the usual access-rule alerts only |
-| `unknown` | a clear face, no match | one "Unknown person" alert per tracking ID |
-| `spoof` | a face on a photo or screen | one spoof alert per tracking ID |
-| `no_face` | a moving person, exit confirmed, the face never usable | one "Left without face seen" alert (warning) |
-| `uncertain` | too short, not moving, recognition down, or the camera stopped | none |
-
-Alerts appear in the web app only (alerts panel, bell, browser push for admins). Each alert is
-stored once per camera, tracking ID and type: the database enforces this, so retries, restarts
-and several recognizer workers never duplicate it. Finished visits are kept in
-`person_tracking_sessions` for `PERSON_SESSION_RETENTION_DAYS` (default 90).
-
-"Left without face seen" needs the person detector: set `PERSON_DETECTOR_ENABLED=true` on CPU
-machines (the default `auto` turns it off there, and the recognizer logs a warning). A person
-hidden for a moment keeps their tracking ID only if their shirt, pants, hair and skin colours
-still match.
-
-Settings (`.env`, face recognizer): `PERSON_SESSIONS_ENABLED`, `NO_FACE_ALERTS_ENABLED`,
-`PERSON_MIN_FRAMES` / `PERSON_MIN_SECONDS` (to count as a person), `PERSON_EXIT_SECONDS` (how
-long someone may be hidden), `PERSON_MIN_MOVE`, `PERSON_REJOIN_MAX_SHIFT`,
-`PERSON_REJOIN_CLOTHES_SIMILARITY` / `PERSON_REJOIN_HEAD_SIMILARITY` (colour match on reconnect),
-`PERSON_SESSION_RECORDS` (`all`, `no_face` or `off`), `SESSION_UNKNOWN_ALERTS`,
-`SESSION_ALERTS_PER_CAMERA_MINUTE`. Each is described in `face-recognizer/config.py`.
-
 ## Backups
 
 The `db_backup` service writes `backups/<db>_<Weekday>.dump` and `backups/<db>_month_<MM>.dump`.

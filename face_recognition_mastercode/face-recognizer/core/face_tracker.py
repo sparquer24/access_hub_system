@@ -152,11 +152,6 @@ class Track:
         self.recorded = {}
         # Frame time the track was first confirmed as a person (for latency stats)
         self.confirmed_at = None
-        # The person's visit (core.person_sessions.PersonSession); it can outlive the track
-        self.session = None
-        # Made by hand_over: someone else took this spot, so it never continues the session
-        # of the person who was there
-        self.handed_over = False
 
     # ── evidence ─────────────────────────────────────────────────────────
     def vote(self, identity, score=None, from_face=True):
@@ -411,7 +406,6 @@ class FaceTracker:
         new = Track(next(self._ids), track.box, ts, self.fusion_max)
         new.body_box, new.velocity, new.person_seen = track.body_box, track.velocity, track.person_seen
         new.has_face_evidence, new.frames, new.linked_by_overlap = True, 1, False
-        new.handed_over = True
         tracks = self._tracks.get(camera_key, [])
         self._tracks[camera_key] = [new if t is track else t for t in tracks] if track in tracks else tracks + [new]
         return new
