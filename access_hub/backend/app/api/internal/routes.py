@@ -18,6 +18,7 @@ from ...extensions import db, socketio
 from ...utils.org_time import utc_to_org_local
 from ...utils.modules import has_module, EMPLOYEE_ATTENDANCE, active_org_id
 from ...services.floor_log_service import FloorLogService, REASON_LABELS
+from ...services.entrance_service import EntranceService
 
 bp = Blueprint('internal', __name__, url_prefix='/api/internal')
 
@@ -147,6 +148,7 @@ def list_active_cameras():
     if org_ids:
         everything = everything.filter(Camera.organization_id.in_(org_ids))
     CameraRuntimeService.publish_config(everything.all(), bump=False)
+    EntranceService.publish_all(org_id)
 
     return jsonify({'success': True, 'data': [_camera_config(c) for c in cameras]}), 200
 
@@ -470,7 +472,52 @@ def record_attendance_event():
         # Frames already in the queue when recognition was switched off
         return _reject_event(camera, 409, f'Face recognition is disabled for camera {camera.id}', event_type,
                              {'employee_id': data.get('employee_id')})
+    if EntranceService.is_active_camera(camera):
+        # This camera's attendance comes from boundary crossings (/entrance/crossing), never
+        # from its CHECK_IN / CHECK_OUT label: being seen in front of it is a sighting only
+        return _employee_event(data, camera, org_id, None)
     return _employee_event(data, camera, org_id, event_type)
+
+
+@bp.route('/entrance/crossing', methods=['POST'])
+def record_entrance_crossing():
+    """
+    A tracked person crossed a camera's configured entrance boundary (face recognizer,
+    core/entrance_monitor.py).
+    Body: {camera_id, organization_id?, direction: ENTRY|EXIT, capture_ts (unix seconds),
+           employee_id?, frame_age_seconds?, track_id?, confidence?, config_version?,
+           boundary_id?, test?, snapshot?}
+    The views of every camera at the entrance are merged into one crossing
+    (services/entrance_service.py); test crossings never touch attendance.
+    """
+    if not _require_service_key():
+        return jsonify({'success': False, 'message': 'Unauthorized'}), 401
+    data = request.get_json(silent=True) or {}
+    if not data.get('camera_id'):
+        return jsonify({'success': False, 'message': 'camera_id required'}), 400
+    camera, _org_id, error = _event_camera(data)
+    if error:
+        return error
+    if _recognition_off(camera) and not data.get('test'):
+        return _reject_event(camera, 409, f'Face recognition is disabled for camera {camera.id}', 'Crossing',
+                             {'employee_id': data.get('employee_id')})
+    try:
+        status, body = EntranceService.ingest(camera, data)
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.exception(f"[INTERNAL] Could not store crossing: {e}")
+        return jsonify({'success': False, 'message': 'Could not store crossing'}), 500
+    if status >= 400:
+        return _reject_event(camera, status, body.get('message'), 'Crossing',
+                             {'employee_id': data.get('employee_id'), 'direction': data.get('direction')})
+    if not data.get('test') and not body.get('ignored'):
+        CameraLogService.log(
+            camera, 'entrance_crossing', 'success' if body.get('outcome') != 'conflict' else 'warning',
+            f"{data.get('direction')} crossing: {body.get('outcome')}",
+            {'employee_id': data.get('employee_id'), 'crossing_id': body.get('crossing_id'),
+             'status': body.get('status')}, source='backend', commit=True,
+        )
+    return jsonify(body), status
 
 
 @bp.route('/presence/event', methods=['POST'])

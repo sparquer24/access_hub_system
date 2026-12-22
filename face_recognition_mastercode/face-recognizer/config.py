@@ -59,6 +59,15 @@ LIVE_VIEW_REDIS_URL = os.getenv("LIVE_VIEW_REDIS_URL", "")
 # Defaults to the live view Redis; empty = switches enforced only by the extractor and backend.
 CAMERA_STATE_REDIS_URL = os.getenv("CAMERA_STATE_REDIS_URL", LIVE_VIEW_REDIS_URL)
 ACCESS_HUB_URL = os.getenv("ACCESS_HUB_URL", "http://fullstack-backend:5001")
+# Entrance crossings (core/entrance_monitor.py): a camera with an active entrance configuration
+# (lines / zones drawn in the web app) records attendance only when a recognized employee
+# crosses its boundary, never from the camera's CHECK_IN / CHECK_OUT label. A crossing made
+# before the face was confirmed waits this long for it; then it is dropped (nobody to credit).
+CROSSING_IDENTIFY_SECONDS = float(os.getenv("CROSSING_IDENTIFY_SECONDS", 8.0))
+# Seconds a camera's entrance configuration is cached between Redis reads
+ENTRANCE_CONFIG_CACHE_SECONDS = float(os.getenv("ENTRANCE_CONFIG_CACHE_SECONDS", 5.0))
+# Seconds a frame's position history of a track is kept after the track was last seen
+CROSSING_STATE_TTL_SECONDS = float(os.getenv("CROSSING_STATE_TTL_SECONDS", 30.0))
 # Seconds a published frame stays readable; after that the camera shows as "no signal".
 LIVE_VIEW_FRAME_TTL = int(os.getenv("LIVE_VIEW_FRAME_TTL", 10))
 # Live view frames are shrunk to this width (0 = send the camera's full frame). Every viewer gets

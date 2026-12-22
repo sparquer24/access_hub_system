@@ -4,8 +4,9 @@ Per-camera processing switches and counters, shared with the backend through Red
   cam:flags:<id>  written by the backend on every camera change: active, detection, recognition.
                   Checked here (cached CACHE_SECONDS) so frames still queued when a camera
                   was disabled are dropped within seconds, not processed into events.
-  cam:proc:<id>   written here: last processed / detection / recognition times, counters and
-                  the last recognition error, for the camera's status in the web app.
+  cam:proc:<id>   written here: last processed / detection / recognition times, counters,
+                  processed_fps, frame_delay_seconds (capture -> processing of the latest
+                  frame) and the last recognition error, for the camera's status in the web app.
 
 Frames of legacy env-configured cameras (no camera_id) are always processed. When Redis
 is unreachable, frames are processed (fail-open): the extractor only publishes frames of
@@ -93,6 +94,11 @@ class CameraRuntime:
         p["faces"] += faces
         p["recognized"] += recognized
         p["last_processed_at"] = now
+        try:
+            # How old the frame was when it was processed: capture time vs now (stream delay)
+            p["frame_delay_seconds"] = max(0.0, now - float(meta.get("timestamp")))
+        except (TypeError, ValueError):
+            pass
         if faces:
             p["last_detection_at"] = now
         if recognized:
@@ -119,6 +125,8 @@ class CameraRuntime:
         if not self._pending or self._quiet(self._last_flush):
             self._pending.clear()
             return
+        elapsed = max(self._last_flush - getattr(self, "_prev_flush", self._last_flush - FLUSH_SECONDS), 0.5)
+        self._prev_flush = self._last_flush
         pending, self._pending = self._pending, {}
         try:
             pipe = self.redis.pipeline(transaction=False)
@@ -132,6 +140,9 @@ class CameraRuntime:
                 fields = {k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in p.items()
                           if k in ("organization_id", "last_processed_at", "last_detection_at",
                                    "last_recognition_at", "last_error", "last_error_at")}
+                fields["processed_fps"] = f"{p['frames'] / elapsed:.2f}"
+                if "frame_delay_seconds" in p:
+                    fields["frame_delay_seconds"] = f"{p['frame_delay_seconds']:.2f}"
                 pipe.hset(key, mapping=fields)
                 pipe.expire(key, PROC_TTL)
             pipe.execute()

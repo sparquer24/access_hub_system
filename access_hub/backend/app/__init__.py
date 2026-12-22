@@ -463,6 +463,10 @@ def create_app():
     app.register_blueprint(events_admin_bp, url_prefix='/api/v2/organizations')
     app.register_blueprint(events_public_bp, url_prefix='/api/v2/public')
 
+    # Entrances: per-camera direction configuration and direction-based attendance
+    from .api.entrances import bp as entrances_bp
+    app.register_blueprint(entrances_bp, url_prefix='/api/v2/organizations')
+
     # Organization modules: refuse a module's endpoints when the organization
     # hasn't enabled it (app/utils/modules.py)
     _register_module_guards(app)
@@ -582,6 +586,10 @@ def create_app():
     # Delete onboarding documents, drafts and face photos that are no longer needed
     from .services.onboarding_retention import start_onboarding_retention
     start_onboarding_retention(app)
+
+    # Turn entrance crossings into attendance once their hold period ends (off with ENTRANCE_FINALIZE_SECONDS=0)
+    from .services.entrance_service import start_crossing_finalizer
+    start_crossing_finalizer(app)
 
     return app
 

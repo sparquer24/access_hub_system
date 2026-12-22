@@ -18,6 +18,7 @@ from core.recent_bodies import (  # type: ignore
     RecentBodies, body_view_blocked, describe_body_colors, estimate_body_box, extract_body_signature,
 )
 from core.recognition_stats import RecognitionStats  # type: ignore
+from core.entrance_monitor import EntranceMonitor  # type: ignore
 from config import (  # type: ignore
     MIN_FACE_SIZE, EVENT_COOLDOWN_SECONDS, UNKNOWN_COOLDOWN_SECONDS, EVENT_MIN_HITS, EVENT_WINDOW_SECONDS,
     EVENT_GATE_REDIS_URL, ONNX_PROVIDERS, SEARCH_ALL_PEOPLE,
@@ -140,6 +141,8 @@ class FaceProcessor:
         )
         # Events wait this long for a better snapshot before they are sent (flush_events)
         self.snapshot_hold = SNAPSHOT_HOLD_SECONDS
+        # Attendance from boundary crossings for cameras with an active entrance configuration
+        self.entrance = EntranceMonitor()
         self.clock = time.monotonic
         self._held = []
         self._pending_evidence = []
@@ -290,6 +293,13 @@ class FaceProcessor:
                         result["status"] = "unverified"
                 self._note_confirmation(project_name, meta, track, results[i])
 
+        # A camera with an active entrance configuration records attendance from crossings
+        # only; its label-based events become sightings (_event_sender)
+        meta["entrance_active"] = self.entrance.is_active(meta)
+        try:
+            self.entrance.process(meta, image, bboxes, tracks, results)
+        except Exception as e:
+            logger.exception(f"Entrance crossing check failed: {e}")
         self._record_events(project_name, meta, results, image, tracks)
         body_ids = self._process_unmatched_bodies(project_name, meta, image, person_bboxes, used_person_indices, tracks,
                                                   face_boxes=boxes)
@@ -1225,6 +1235,11 @@ class FaceProcessor:
         """
         scope = dict(ts=event_time, camera_id=meta["camera_id"], organization_id=meta["organization_id"])
         if kind == "employee":
+            if meta.get("entrance_active"):
+                # The camera's attendance comes from boundary crossings (core/entrance_monitor.py):
+                # seeing someone in front of it is only a sighting, whatever its label says
+                return partial(record_presence_event, person_type="employee", person_id=identity,
+                               confidence=float(result["score"]), bbox=result["bbox"], **scope)
             # Only attendance (AMS) cameras record attendance; a visitor camera's
             # direction is about visitors, so employees there are just logged.
             if project_name == "AMS" and meta["direction"] in ("CHECK_IN", "CHECK_OUT"):

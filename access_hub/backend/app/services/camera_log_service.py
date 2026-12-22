@@ -26,6 +26,8 @@ EVENT_TYPES = {
     "reconnect_attempt", "process_crashed", "status_changed", "detection_started", "detection_stopped",
     # processing (recognizer + backend)
     "recognition_result", "recognition_error", "event_rejected", "processing_error",
+    # entrance crossings (backend, entrance_service) and their configuration (api)
+    "entrance_crossing", "entrance_config_changed",
     # health (backend sweep, camera_health_service)
     "camera_down_alert", "camera_recovered",
 }
