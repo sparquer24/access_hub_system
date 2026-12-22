@@ -1,5 +1,4 @@
 import time
-from collections import deque
 from datetime import datetime, timezone
 from functools import partial
 import numpy as np
@@ -7,9 +6,7 @@ from services.arcface import FaceEmbedder  # type: ignore
 from services.face_align import FaceAligner  # type: ignore
 from services.qdrant_client import search_qdrant_batch, search_qdrant_batch_AMS  # type: ignore
 from services import qdrant_client  # type: ignore
-from services.db_client import (  # type: ignore
-    record_attendance_event, record_visitor_alert, record_presence_event, record_person_session,
-)
+from services.db_client import record_attendance_event, record_visitor_alert, record_presence_event  # type: ignore
 from services.anti_spoof import load_anti_spoof  # type: ignore
 from core.event_gate import EventGate, RedisEventGate  # type: ignore
 from core.snapshot import snapshot_crop, encode_snapshot  # type: ignore
@@ -18,13 +15,7 @@ from core.face_tracker import FaceTracker, UNKNOWN  # type: ignore
 from core.recent_faces import RecentFaces  # type: ignore
 from core.recent_bodies import RecentBodies, describe_body_colors, estimate_body_box, extract_body_signature  # type: ignore
 from core.recognition_stats import RecognitionStats  # type: ignore
-from core.person_sessions import PersonSessions  # type: ignore
-from core import appearance as looks  # type: ignore
 from config import (  # type: ignore
-    PERSON_SESSIONS_ENABLED, PERSON_MIN_FRAMES, PERSON_MIN_SECONDS, PERSON_EXIT_SECONDS, PERSON_REJOIN_MAX_SHIFT,
-    PERSON_REJOIN_CLOTHES_SIMILARITY, PERSON_REJOIN_HEAD_SIMILARITY, PERSON_REJOIN_MAX_FRAMES, PERSON_MIN_MOVE,
-    PERSON_MIN_GROWTH, PERSON_MAX_SESSIONS_PER_CAMERA, NO_FACE_ALERTS_ENABLED, PERSON_SESSION_RECORDS,
-    SESSION_UNKNOWN_ALERTS, SESSION_ALERTS_PER_CAMERA_MINUTE, SESSION_SEND_RETRIES,
     MIN_FACE_SIZE, EVENT_COOLDOWN_SECONDS, UNKNOWN_COOLDOWN_SECONDS, EVENT_MIN_HITS, EVENT_WINDOW_SECONDS,
     EVENT_GATE_REDIS_URL, ONNX_PROVIDERS, SEARCH_ALL_PEOPLE,
     MATCH_THRESHOLD, MATCH_MARGIN,
@@ -140,22 +131,6 @@ class FaceProcessor:
         self._held = []
         # Why the last frame's recognition failed (embedding / search error), None when it worked
         self.last_error = None
-        # Person tracking sessions: entry to confirmed exit (core.person_sessions)
-        self.sessions = PersonSessions(
-            enabled=PERSON_SESSIONS_ENABLED, track_max_age=TRACK_MAX_AGE_SECONDS, exit_seconds=PERSON_EXIT_SECONDS,
-            min_person_frames=PERSON_MIN_FRAMES, min_person_seconds=PERSON_MIN_SECONDS, min_move=PERSON_MIN_MOVE,
-            min_growth=PERSON_MIN_GROWTH, rejoin_max_shift=PERSON_REJOIN_MAX_SHIFT,
-            rejoin_max_frames=PERSON_REJOIN_MAX_FRAMES, clothes_similarity=PERSON_REJOIN_CLOTHES_SIMILARITY,
-            head_similarity=PERSON_REJOIN_HEAD_SIMILARITY, max_per_camera=PERSON_MAX_SESSIONS_PER_CAMERA,
-            clock=lambda: self.clock(), logger=logger,
-        )
-        self.no_face_alerts = NO_FACE_ALERTS_ENABLED
-        self.session_records = PERSON_SESSION_RECORDS if PERSON_SESSION_RECORDS in ("all", "no_face", "off") else "all"
-        self.session_unknown_alerts = SESSION_UNKNOWN_ALERTS
-        self.session_alert_cap = SESSION_ALERTS_PER_CAMERA_MINUTE
-        self.session_send_retries = max(0, SESSION_SEND_RETRIES)
-        self._session_alert_times = {}  # camera_key -> deque of frame times of session alerts
-        self._no_person_boxes_warned = set()
 
     def process_faces(self, image_id, image, bboxes, meta):
         """
@@ -177,9 +152,6 @@ class FaceProcessor:
             return results
 
         frame_started = time.perf_counter()
-        # Every processed frame counts, people in it or not: a camera that keeps sending frames
-        # without someone confirms that person's exit (core.person_sessions)
-        self.sessions.frame(meta["camera_key"], meta["timestamp"])
         self.stats.add("frames")
         self.stats.add("faces", sum(1 for b in bboxes if b))
         boxes = [_xyxy(b) if b else None for b in bboxes]
@@ -200,10 +172,6 @@ class FaceProcessor:
         aligned_faces = []  # (index, aligned, quality)
         snapshot_offers = {}  # index -> quality score; offered once we know whom the face matched
         body_vecs = {}
-        # index -> what became of the face this frame, for its person's session: usable (good
-        # enough to match), poor (too small / turned / blurred / no landmarks), seen (not judged
-        # again: the track was already decided or checked recently)
-        face_obs = {}
         ts_now = meta["timestamp"]
         for i, bbox in enumerate(bboxes):
             box, track = boxes[i], tracks[i]
@@ -222,18 +190,15 @@ class FaceProcessor:
                             track.id, skip_id[0], skip_id[1], abs(ts_now - track.last_verified_at),
                             self.recognized_skip_seconds)
                 self.stats.add("skip_confirmed")
-                face_obs[i] = "seen"
                 continue
             recheck_skip = self._recheck_skip(track, box, ts_now)
             if recheck_skip is not None:
                 logger.debug("[TRACK %s] Not checked again yet: %s track, last checked %.1fs ago",
                              track.id, recheck_skip, abs(ts_now - track.last_checked_at))
                 self.stats.add("skip_" + recheck_skip)
-                face_obs[i] = "seen" if recheck_skip == "unknown" else "poor"
                 continue
             x1, y1, x2, y2 = box
             face = image[y1:y2, x1:x2]
-            face_obs[i] = "poor"
             if face.shape[0] < MIN_FACE_SIZE or face.shape[1] < MIN_FACE_SIZE:
                 # Too small to judge; its track keeps whatever it already knows
                 # (Not dropped: dropping it made a new track id every frame for a distant person,
@@ -267,7 +232,6 @@ class FaceProcessor:
                 quality.eye_distance < self.quality_limits["min_eye_distance"] * self.hopeless_eye_ratio)
             if quality.ok:
                 snapshot_offers[i] = quality.score
-                face_obs[i] = "usable"
             else:
                 log_fn = logger.info if quality.eye_distance >= 12 else logger.debug
                 log_fn("Face %s not used for matching: %s (yaw=%.2f pitch=%.2f eyes=%.0fpx sharp=%.0f)",
@@ -282,8 +246,6 @@ class FaceProcessor:
 
         self._check_liveness(image, boxes, tracks, aligned_faces)
         voted = self._match(project_name, meta, tracks, [f for f in aligned_faces if f[2].ok], body_vecs=body_vecs)
-        # The lookup of this frame's usable faces failed: "no match" means nothing about them
-        recognition_failed = self.last_error is not None
         self._offer_snapshots(image, bboxes, tracks, snapshot_offers, voted)
         self._match_turned_bodies(project_name, meta, tracks, aligned_faces, body_vecs)
         self._remember(meta, tracks)
@@ -299,11 +261,8 @@ class FaceProcessor:
                 results[i] = self._track_result(project_name, track, bbox, image[y1:y2, x1:x2])
                 self._note_confirmation(project_name, meta, track, results[i])
 
-        # Sessions before events: an unknown person's alert belongs to their session
-        self._observe_face_sessions(meta, image, tracks, boxes, face_obs, paired_persons, recognition_failed)
         self._record_events(project_name, meta, results, image, tracks)
         body_ids = self._process_unmatched_bodies(project_name, meta, image, person_bboxes, used_person_indices, tracks)
-        self._observe_body_sessions(meta, image, body_ids)
         self._hold_lost_people(meta, image, tracks, body_ids)
         self.stats.time("frame", time.perf_counter() - frame_started)
         self.stats.maybe_log()
@@ -447,128 +406,6 @@ class FaceProcessor:
             held.append(item)
         if held:
             meta["_live_body_results"] = meta.get("_live_body_results", []) + held
-
-    # ── person tracking sessions (core.person_sessions) ──────────────────────
-
-    def _observe_face_sessions(self, meta, image, tracks, boxes, face_obs, paired_persons, recognition_failed):
-        """This frame's face tracks: each counts once for its person's session (attached first)."""
-        if not self.sessions.enabled:
-            return
-        camera_key, ts = meta["camera_key"], meta["timestamp"]
-        if "person_bboxes" not in meta and camera_key not in self._no_person_boxes_warned:
-            self._no_person_boxes_warned.add(camera_key)
-            logger.warning("[SESSION] Camera %s: frames come without person boxes (object-detector "
-                           "PERSON_DETECTOR_ENABLED is off or failed): people whose face is never seen are not "
-                           "followed, so no 'left without face' alerts on this camera", camera_key)
-        seen = set()
-        for i, track in enumerate(tracks):
-            if track is None or boxes[i] is None or track.id in seen:
-                continue
-            seen.add(track.id)
-            p_box = paired_persons.get(i)
-            p_box = tuple(float(v) for v in p_box) if p_box is not None else None
-            face_box = tuple(float(v) for v in boxes[i])
-            where = p_box or (tuple(track.body_box) if track.body_box is not None else face_box)
-            look_fn = (lambda pb=p_box, fb=face_box: looks.describe(image, person_box=pb, face_box=fb))
-            started = track.session is None
-            session = self.sessions.attach(track, meta, ts, box=where, look_fn=look_fn)
-            if started and session.frames == 0:
-                self.stats.add("sessions")
-            elif started:
-                self.stats.add("sessions_rejoined")
-            obs = face_obs.get(i)
-            self.sessions.observe(session, ts, face=True, usable=obs == "usable", poor=obs == "poor",
-                                  recog_error=obs == "usable" and recognition_failed, person_box=p_box,
-                                  box=where, look_fn=look_fn, image=image)
-            self._note_session_decision(session, track)
-
-    def _observe_body_sessions(self, meta, image, body_ids):
-        """Person-detector boxes without a face this frame (people turned away, faces hidden)."""
-        if not self.sessions.enabled or not body_ids:
-            return
-        ts = meta["timestamp"]
-        for track in self.tracker.tracks(meta["camera_key"]):
-            if track.id not in body_ids or track.body_box is None or track.last_seen != ts:
-                continue
-            p_box = tuple(float(v) for v in track.body_box)
-            look_fn = (lambda pb=p_box: looks.describe(image, person_box=pb))
-            if track.session is not None and self.sessions.looks_changed(track.session, ts, look_fn):
-                # The tracker linked this body box by position only; its shirt / pants / hair say it
-                # is someone else. They get a track (and session) of their own; the person who was
-                # there keeps theirs, and leaves.
-                old = track
-                track = self.tracker.hand_over(meta["camera_key"], old, ts)
-                track.box, track.body_box, track.person_seen, track.has_face_evidence = None, old.body_box, True, False
-            started = track.session is None
-            session = self.sessions.attach(track, meta, ts, box=p_box, look_fn=look_fn)
-            if started and session.frames == 0:
-                self.stats.add("sessions")
-            elif started:
-                self.stats.add("sessions_rejoined")
-            self.sessions.observe(session, ts, face=False, person_box=p_box, box=p_box, look_fn=look_fn, image=image)
-            self._note_session_decision(session, track)
-
-    def _note_session_decision(self, session, track):
-        """What the track has decided about the person so far (face identity, unknown, spoof, motion)."""
-        identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
-        liveness = self._liveness(track)
-        by_face = identity is not None and identity in track.face_supported and liveness != "spoof"
-        self.sessions.note_decision(
-            session,
-            identity=identity if by_face else None,
-            score=track.mean_score(identity) if by_face else None,
-            clothing_identity=identity if identity is not None and not by_face else None,
-            unknown=track.is_unknown(self.min_unknown_votes, self.min_votes),
-            spoof=liveness == "spoof",
-            face_moved=track.box is not None and self._moved(track) and not self._is_static(track),
-        )
-
-    def _session_alert_slot(self, camera_key, ts):
-        """Room for one more per-session alert on this camera this minute (SESSION_ALERTS_PER_CAMERA_MINUTE)."""
-        if self.session_alert_cap <= 0:
-            return True
-        times = self._session_alert_times.setdefault(camera_key, deque())
-        while times and ts - times[0] > 60.0:
-            times.popleft()
-        if len(times) >= self.session_alert_cap:
-            return False
-        times.append(ts)
-        return True
-
-    def _sweep_sessions(self):
-        """Finish the sessions whose person has left, and report them."""
-        if not self.sessions.enabled:
-            return
-        for session in self.sessions.sweep():
-            self._finish_session(session)
-
-    def _finish_session(self, s):
-        logger.info("[SESSION %s] ended after %.1fs on camera %s: %s%s | frames=%d person=%d faces=%d usable=%d "
-                    "poor=%d lookup_failed=%d face=%s exit=%s tracks=%s rejoins=%d",
-                    s.id, s.duration, s.camera_key, s.outcome, f" ({s.reason})" if s.reason else "", s.frames,
-                    s.person_frames, s.faces_detected, s.usable_faces, s.poor_faces, s.recognition_errors,
-                    s.face_status(), s.exit_status, s.track_ids, s.rejoins)
-        if self.session_records == "off":
-            return
-        if s.outcome == "uncertain" and s.reason in ("not_confirmed", "overflow"):
-            return  # a glimpse, not a person's visit
-        if not self.sessions.confirmed(s):
-            return
-        no_face = s.outcome == "no_face"
-        if self.session_records == "no_face" and not no_face:
-            return
-        payload = s.summary(lambda ts: _to_datetime(ts).isoformat())
-        # Strangers at attendance cameras are ignored in the old AMS-only mode; so are faceless people
-        alert = (no_face and self.no_face_alerts
-                 and not (s.project_name == "AMS" and not SEARCH_ALL_PEOPLE))
-        payload["raise_alert"] = alert
-        if alert:
-            payload["snapshot"] = encode_snapshot(s.best_body)
-            self.stats.add("sessions_no_face")
-        held = {"due": self.clock(), "send": lambda snapshot=None, p=payload: record_person_session(p),
-                "track": None, "fallback": None, "identity": None, "record_key": None,
-                "retries": self.session_send_retries, "what": f"session {s.id}"}
-        self._held.append(held)  # sent by flush_events, right after the sweep that ended it
 
     # ── evidence ─────────────────────────────────────────────────────────────
 
@@ -1142,29 +979,19 @@ class FaceProcessor:
 
     def _record_events(self, project_name, meta, results, image, tracks=None):
         """
-        Feed this frame's decided identities to the event gate and record the events it lets
-        through (sent after SNAPSHOT_HOLD_SECONDS, see _hold). A known person is one identity
-        however many boxes show them. Strangers (unknown / spoof) are told apart by their
-        tracking session (SESSION_UNKNOWN_ALERTS): each gets one alert of their own, keyed by the
-        session in the backend; without sessions all strangers of a frame are one "unknown".
-        A session records each identity once, also when the person reappeared on a new track.
+        Feed this frame's decided identities to the event gate (each identity once per
+        frame, so two strangers in one frame don't count as two sightings of "unknown")
+        and record the events it lets through (sent after SNAPSHOT_HOLD_SECONDS, see _hold).
         """
         tracks = tracks or [None] * len(results)
         camera_key = meta["camera_key"]
         by_identity = {}
         for idx, result in enumerate(results):
             identity = self._identity(project_name, result)
-            if identity is None:
-                continue
-            group = identity
-            session = self._session_of(tracks[idx])
-            if self.session_unknown_alerts and identity[0] in ("unknown", "spoof") and session is not None:
-                group = identity + (session.id,)
-            by_identity.setdefault(group, []).append(idx)
+            if identity is not None:
+                by_identity.setdefault(identity, []).append(idx)
 
-        for group, indices in by_identity.items():
-            kind, identity = group[0], group[1]
-            session_id = group[2] if len(group) > 2 else None
+        for (kind, identity), indices in by_identity.items():
             if kind == "spoof" and not ANTI_SPOOF_ALERT:
                 continue
             unknown_like = kind in ("unknown", "spoof")
@@ -1176,14 +1003,7 @@ class FaceProcessor:
                     self._count_blocked_repeat(meta, tracks, indices, (kind, identity), unknown_like)
                     continue
                 indices = fresh
-                # ... nor does a session (the same person back on a new track after being hidden)
-                fresh = [i for i in indices if self._session_of(tracks[i]) is None
-                         or (kind, identity) not in self._session_of(tracks[i]).recorded]
-                if not fresh:
-                    self.stats.add("dup_blocked")
-                    continue
-                indices = fresh
-            key = (kind, identity, camera_key) if session_id is None else (kind, session_id, camera_key)
+            key = (kind, identity, camera_key)
             if unknown_like:
                 first_seen = self.events.observe(key, meta["timestamp"], cooldown=self.unknown_cooldown)
             else:
@@ -1192,41 +1012,21 @@ class FaceProcessor:
                 continue
             best = max(indices, key=lambda i: results[i].get("score") or 0.0)
             track = tracks[best]
-            session = self._session_of(track)
             if track is not None:
                 first_seen = min(first_seen, track.first_seen)  # when the person actually arrived
-            if session is not None:
-                first_seen = min(first_seen, session.entry_ts)
-            if session_id is not None and not self._session_alert_slot(camera_key, meta["timestamp"]):
-                # A crowd of strangers: beyond the per-minute cap, this one is counted as another
-                # sighting on the camera's open alert (backend merge) instead of an alert of its own
-                logger.info("[EVENT] %s alerts on camera %s at the %d/min cap: session %s sent without its session",
-                            kind, camera_key, self.session_alert_cap, session_id)
-                self.stats.add("session_alert_overflow")
-                session_id = None
             send = self._event_sender(project_name, meta, kind, identity, _to_datetime(first_seen),
-                                      results[best], track, session_id=session_id)
+                                      results[best], track)
             if send is None:
                 continue
             results[best]["event_recorded"] = True
-            if session is not None:
-                results[best]["session_id"] = session.id
             self.stats.add("events")
             if track is not None:
                 track.recorded[(kind, identity)] = meta["timestamp"]
-            if session is not None:
-                session.recorded[(kind, identity)] = meta["timestamp"]
-            logger.info("[EVENT] %s=%s on camera %s (track %s, session %s, arrived %.2fs before)", kind, identity,
-                        camera_key, None if track is None else track.id, None if session is None else session.id,
-                        meta["timestamp"] - first_seen)
+            logger.info("[EVENT] %s=%s on camera %s (track %s, arrived %.2fs before)", kind, identity, camera_key,
+                        None if track is None else track.id, meta["timestamp"] - first_seen)
             self._hold(send, image, results[best], track,
                        UNKNOWN if kind == "unknown" else (None if kind == "spoof" else (kind, identity)),
-                       record_key=(kind, identity),
-                       retries=self.session_send_retries if session_id is not None else 0)
-
-    @staticmethod
-    def _session_of(track):
-        return getattr(track, "session", None) if track is not None else None
+                       record_key=(kind, identity))
 
     def _count_blocked_repeat(self, meta, tracks, indices, key, unknown_like):
         """
@@ -1243,12 +1043,10 @@ class FaceProcessor:
                             key[0], key[1], track.id)
 
     @staticmethod
-    def _event_sender(project_name, meta, kind, identity, event_time, result, track, session_id=None):
+    def _event_sender(project_name, meta, kind, identity, event_time, result, track):
         """
         The call that records this event, waiting only for its snapshot
         (send(snapshot=...)), or None when the event is not recorded at all.
-        With session_id (strangers' alerts), the backend keeps one alert per session, so the
-        call raises on a failure worth retrying (see flush_events).
         """
         scope = dict(ts=event_time, camera_id=meta["camera_id"], organization_id=meta["organization_id"])
         if kind == "employee":
@@ -1264,26 +1062,24 @@ class FaceProcessor:
             return None  # old behaviour: recognize, record nothing
 
         alert = partial(record_visitor_alert, camera_floor=meta["camera_floor"], **scope)
-        session = dict(session_id=session_id, raise_on_error=True) if session_id else {}
         if kind == "spoof":
             counts = track.known_counts() if track is not None else None
             looks_like = counts.most_common(1)[0][0] if counts else None
             logger.warning("[SPOOF] Face on a photo/screen at camera %s (liveness %.2f, resembles %s)",
                            meta["camera_key"], result.get("liveness") or 0.0, looks_like)
-            return partial(alert, visitor_id="unknown", event_type="spoof", **session)
+            return partial(alert, visitor_id="unknown", event_type="spoof")
         if kind == "unknown":
             # The snapshot is the alert's preview in the web app
-            return partial(alert, visitor_id="unknown", event_type="unauthorized", **session)
+            return partial(alert, visitor_id="unknown", event_type="unauthorized")
         return partial(alert, visitor_id=identity, event_type="authorised")
 
     # ── held events: wait a moment for a better snapshot ─────────────────────
 
-    def _hold(self, send, image, result, track, identity=None, record_key=None, retries=0):
+    def _hold(self, send, image, result, track, identity=None, record_key=None):
         """
         Send the event after snapshot_hold seconds, with the best view its track has by
         then of `identity` (a face that matched them; any view for a spoof): people are
-        confirmed while still far away, and come closer meanwhile. retries: how many times
-        a failed send is tried again (only for calls the backend deduplicates).
+        confirmed while still far away, and come closer meanwhile.
         """
         fallback = None
         if self._snapshot(track, identity) is None:
@@ -1294,22 +1090,14 @@ class FaceProcessor:
             except Exception as e:
                 logger.warning(f"Could not cut snapshot: {e}")
         held = {"due": self.clock() + self.snapshot_hold, "send": send, "track": track, "fallback": fallback,
-                "identity": identity, "record_key": record_key, "retries": retries}
+                "identity": identity, "record_key": record_key}
         if self.snapshot_hold > 0:
             self._held.append(held)
         else:
-            self._deliver(held, self.clock())
+            self._send(held)
 
     def flush_events(self, force=False):
-        """
-        Finish the sessions of people who have left (their reports join the held events), then
-        send the held events whose wait is over (all of them with force, e.g. on shutdown).
-        """
-        if not force:
-            try:
-                self._sweep_sessions()
-            except Exception as e:  # sessions must never stop the events
-                logger.error(f"Ending person sessions failed: {e}")
+        """Send the held events whose wait is over (all of them with force, e.g. on shutdown)."""
         if not self._held:
             return
         now = self.clock()
@@ -1318,18 +1106,7 @@ class FaceProcessor:
             return
         self._held = [h for h in self._held if not (force or h["due"] <= now)]
         for held in due:
-            self._deliver(held, now, retry=not force)
-
-    def _deliver(self, held, now, retry=True):
-        """Send one held event; a failed one with retries left is tried again 2, 4, 8 ... s later."""
-        if self._send(held) is not False or not retry or held.get("retries", 0) <= 0:
-            return
-        attempt = self.session_send_retries - held["retries"] + 1
-        held["retries"] -= 1
-        held["due"] = now + 2.0 * 2 ** max(0, attempt - 1)
-        logger.warning("Will send %s again in %.0fs (%d tries left)", held.get("what") or "the event",
-                       held["due"] - now, held["retries"])
-        self._held.append(held)
+            self._send(held)
 
     @staticmethod
     def _snapshot(track, identity):
@@ -1339,26 +1116,18 @@ class FaceProcessor:
 
     @staticmethod
     def _send(held):
-        """Send a held event; False if it failed."""
         crop = FaceProcessor._snapshot(held["track"], held.get("identity"))
         if crop is None:
             crop = held["fallback"]
         try:
             held["send"](snapshot=encode_snapshot(crop))
-            return True
         except Exception as e:
             # One failed event must not drop the others
-            logger.error(f"Could not record {held.get('what') or 'event'}: {e}")
-            if held.get("retries", 0) > 0:
-                return False  # sent again later (flush_events); the backend keeps it once
+            logger.error(f"Could not record event: {e}")
             # ... and the track may record it again (TRACK_EVENT_ONCE must not lose it)
             track, key = held.get("track"), held.get("record_key")
             if track is not None and key is not None:
                 track.recorded.pop(key, None)
-                session = getattr(track, "session", None)
-                if session is not None:
-                    session.recorded.pop(key, None)
-            return False
 
     def _create_no_face_result(self):
         return {"bbox": None, "status": "no_face", "aadhar": None, "visitor": None, "face_npy": None}

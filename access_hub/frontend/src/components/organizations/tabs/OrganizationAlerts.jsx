@@ -34,7 +34,6 @@ const TYPE_LABELS = {
   after_hours: 'After hours',
   former_employee: 'Former employee',
   overstay: 'Overstay',
-  person_no_face: 'Left without face seen',
 };
 
 const SEVERITIES = ['critical', 'warning', 'info'];
@@ -43,46 +42,6 @@ const NAMELESS_TYPES = {
   unknown_visitor: 'Unknown person',
   unknown: 'Unknown person',
   spoof: 'Spoof attempt',
-  person_no_face: 'Person (face not seen)',
-};
-
-// What the camera's face check found during a person's visit (tracking sessions)
-const FACE_STATUS_LABELS = {
-  never_detected: 'Face never seen',
-  poor_quality_only: 'Only unclear face images',
-  recognition_unavailable: 'Face recognition was unavailable',
-  usable: 'Face checked',
-};
-const EXIT_STATUS_LABELS = {
-  confirmed: 'Left the camera view',
-  camera_lost: 'Camera stopped sending video',
-};
-
-const timeLabel = (iso) => (iso ? new Date(iso).toLocaleTimeString('en-IN') : null);
-const durationLabel = (seconds) => {
-  const s = Math.round(Number(seconds) || 0);
-  if (s < 60) return `${s} s`;
-  return `${Math.floor(s / 60)} min ${s % 60} s`;
-};
-
-const toUiTracking = (tracking) => {
-  if (!tracking) return null;
-  const faces = Number(tracking.faces_detected) || 0;
-  const usable = Number(tracking.usable_faces) || 0;
-  return {
-    id: tracking.session_id,
-    entryLabel: timeLabel(tracking.entry_at),
-    exitLabel: timeLabel(tracking.exit_at),
-    durationLabel: tracking.duration_seconds != null ? durationLabel(tracking.duration_seconds) : null,
-    faceStatusLabel: FACE_STATUS_LABELS[tracking.face_status] || null,
-    faceLine: `${Number(tracking.face_attempts) || 0} frames checked · ${faces} face${faces === 1 ? '' : 's'} found · ${usable} clear`,
-    exitLabelText: EXIT_STATUS_LABELS[tracking.exit_status] || null,
-    // "hair=black, shirt=blue" -> "Hair black · shirt blue"
-    appearance: tracking.appearance
-      ? tracking.appearance.split(',').map((p) => p.trim().replace('=', ' ')).filter(Boolean).join(' · ')
-        .replace(/^./, (c) => c.toUpperCase())
-      : null,
-  };
 };
 
 const normalizeType = (alertType) => {
@@ -120,8 +79,7 @@ const toUiAlert = (alert) => {
     isReviewed: alert?.alert_status === 'handled',
     reviewedBy: alert?.handled_by_name || null,
     reviewedAtLabel: alert?.handled_at ? new Date(alert.handled_at).toLocaleString('en-IN') : null,
-    annotatedImageBase64: alert?.annotated_image_base64 || null,
-    tracking: toUiTracking(alert?.tracking),
+    annotatedImageBase64: alert?.annotated_image_base64 || null
   };
 };
 
@@ -132,16 +90,6 @@ const VIEWS = [
   { id: 'all', label: 'All' },
 ];
 const PAGE_SIZE = 50;
-
-// Which kind of alert to list (filters on the alerts API, on top of the view)
-const CATEGORIES = [
-  { id: 'any', label: 'All types', params: {} },
-  { id: 'known', label: 'Recognized person', params: { person: 'known' } },
-  { id: 'unknown', label: 'Unknown person', params: { person: 'unknown', alert_type: 'unknown_visitor,unknown,unauthorized' } },
-  { id: 'no_face', label: 'Left without face', params: { alert_type: 'person_no_face' } },
-  { id: 'spoof', label: 'Spoof', params: { alert_type: 'spoof' } },
-];
-const categoryParams = (id) => (CATEGORIES.find((c) => c.id === id) || CATEGORIES[0]).params;
 
 /** "Reviewed by Asha · 8/12/2026, 5:40 pm" */
 const reviewedLine = (alert) => ['Reviewed', alert.reviewedBy && `by ${alert.reviewedBy}`]
@@ -173,8 +121,6 @@ const OrganizationAlerts = ({
   const [wantedId, setWantedId] = useState(null);
   // To review (default) / Reviewed / All
   const [view, setView] = useState('open');
-  // All types (default) / Recognized person / Unknown person / Left without face / Spoof
-  const [category, setCategory] = useState('any');
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   // How many are listed, for "Load more" (a ref, so loading doesn't re-trigger itself)
@@ -219,7 +165,6 @@ const OrganizationAlerts = ({
       else if (!silent) setLoadingAlerts(true);
       const response = await visitorService.getAlerts(organizationId, {
         status: view,
-        ...categoryParams(category),
         limit: PAGE_SIZE,
         offset: more ? listedRef.current : 0,
       });
@@ -227,8 +172,7 @@ const OrganizationAlerts = ({
       const count = Number(response?.data?.total ?? rows.length) || 0;
       setAlerts((prev) => (more ? [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))] : rows));
       setTotal(count);
-      // The badge is every alert to review: the list's own count only when nothing narrows it
-      if (view === 'open' && category === 'any') {
+      if (view === 'open') {
         if (typeof onAlertCountChange === 'function') onAlertCountChange(count);
       } else {
         refreshOpenCount();
@@ -241,7 +185,7 @@ const OrganizationAlerts = ({
       if (more) setLoadingMore(false);
       else if (!silent) setLoadingAlerts(false);
     }
-  }, [organizationId, showError, onAlertCountChange, refreshOpenCount, view, category]);
+  }, [organizationId, showError, onAlertCountChange, refreshOpenCount, view]);
 
   const loadLogs = useCallback(async () => {
     if (!showActivityLog || !organizationId) return;
@@ -296,7 +240,6 @@ const OrganizationAlerts = ({
     if (!focusAlertId) return;
     setWantedId(focusAlertId);
     setView('open');
-    setCategory('any');
     onFocusDone?.();
   }, [focusAlertId]);
 
@@ -338,13 +281,12 @@ const OrganizationAlerts = ({
       if (view === 'open') {
         setAlerts((prev) => {
           const next = prev.filter((item) => item.id !== alertId);
-          if (category === 'any' && typeof onAlertCountChange === 'function' && next.length !== prev.length) {
+          if (typeof onAlertCountChange === 'function' && next.length !== prev.length) {
             onAlertCountChange(Math.max(0, total - 1));
           }
           return next;
         });
         setTotal((t) => Math.max(0, t - 1));
-        if (category !== 'any') refreshOpenCount();
       } else {
         // Reviewed / All: the card stays, now marked as reviewed
         setAlerts((prev) => prev.map((item) => (item.id === alertId
@@ -439,26 +381,6 @@ const OrganizationAlerts = ({
                 <span>{alert.cameraName}</span>
               </p>
             )}
-            {alert.tracking && (
-              <div className="mt-1 rounded-md bg-ink-50 px-1.5 py-1 text-[0.7857rem] text-ink-600 space-y-0.5">
-                <p className="truncate" title={alert.tracking.id}>
-                  Tracking ID <span className="font-mono text-ink-800">{alert.tracking.id}</span>
-                </p>
-                {alert.tracking.entryLabel && (
-                  <p className="flex items-start gap-1">
-                    <Clock className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>
-                      {alert.tracking.entryLabel}
-                      {alert.tracking.exitLabel ? ` → ${alert.tracking.exitLabel}` : ''}
-                      {alert.tracking.durationLabel ? ` · ${alert.tracking.durationLabel} in view` : ''}
-                    </span>
-                  </p>
-                )}
-                {alert.tracking.faceStatusLabel && (
-                  <p className="break-words">{alert.tracking.faceStatusLabel} · {alert.tracking.faceLine}</p>
-                )}
-              </div>
-            )}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {hasImage && (
                 <button
@@ -537,23 +459,6 @@ const OrganizationAlerts = ({
                 </button>
               ))}
             </div>
-            <div role="group" aria-label="Kind of alert" className="mt-1.5 flex flex-wrap gap-1">
-              {CATEGORIES.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-pressed={category === c.id}
-                  onClick={() => setCategory(c.id)}
-                  className={`h-6 px-2 rounded-full border text-[0.7857rem] font-semibold transition ${
-                    category === c.id
-                      ? 'border-brand-500 bg-brand-50 text-brand-700'
-                      : 'border-ink-200 text-ink-600 hover:bg-ink-50'
-                  }`}
-                >
-                  {c.label}
-                </button>
-              ))}
-            </div>
           </div>
 
           <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto">
@@ -589,8 +494,7 @@ const OrganizationAlerts = ({
               </>
             ) : (
               <div className="py-8 text-center text-ink-500 text-sm">
-                {category !== 'any' ? 'No alerts of this kind here.'
-                  : view === 'open' ? 'All clear. Nothing to review right now.'
+                {view === 'open' ? 'All clear. Nothing to review right now.'
                   : view === 'reviewed' ? 'No reviewed alerts yet.' : 'No alerts yet.'}
               </div>
             )}
@@ -776,23 +680,6 @@ const PhotoViewer = ({ alerts, previewId, onChange, onReview, reviewing }) => {
             {alert.where && <Detail icon={MapPin} label="Where">{alert.where}</Detail>}
             {alert.cameraName && <Detail icon={CameraIcon} label="Camera">{alert.cameraName}</Detail>}
             {alert.sightings > 1 && <Detail icon={Eye} label="Sightings">Seen {alert.sightings} times</Detail>}
-            {alert.tracking && (
-              <>
-                <Detail icon={UserRound} label="Tracking ID"><span className="font-mono">{alert.tracking.id}</span></Detail>
-                {alert.tracking.entryLabel && (
-                  <Detail icon={Clock} label="In view">
-                    {alert.tracking.entryLabel}
-                    {alert.tracking.exitLabel ? ` → ${alert.tracking.exitLabel}` : ''}
-                    {alert.tracking.durationLabel ? ` (${alert.tracking.durationLabel})` : ''}
-                  </Detail>
-                )}
-                <Detail icon={Eye} label="Face check">
-                  {[alert.tracking.faceStatusLabel, alert.tracking.faceLine].filter(Boolean).join(' · ')}
-                </Detail>
-                {alert.tracking.exitLabelText && <Detail icon={CameraIcon} label="Exit">{alert.tracking.exitLabelText}</Detail>}
-                {alert.tracking.appearance && <Detail icon={UserRound} label="Appearance">{alert.tracking.appearance}</Detail>}
-              </>
-            )}
           </div>
 
           <div className="space-y-2 border-t border-ink-100 px-5 py-4">

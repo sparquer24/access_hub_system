@@ -387,17 +387,9 @@ def _unknown_event(data, camera, org_id):
     snapshot = data.get('snapshot') or data.get('annotated_image_base64')
     floor = None if camera else data.get('camera_floor')
     spoof = (data.get('event_type') or '').lower() == 'spoof'
-    # The person's tracking session (recognizer): one alert per session and type. The same
-    # alert sent again (a retry after a timeout, a second worker) is acknowledged, not repeated.
-    session_id = (str(data.get('session_id'))[:64] if data.get('session_id') else None)
-    if session_id:
-        earlier = FloorLogService.session_alert(camera, session_id, FloorLogService.unknown_alert_type(spoof)[0])
-        if earlier is not None:
-            return jsonify({'success': True, 'duplicate': True, 'alert_id': earlier.id,
-                            'alert_created': False}), 200
     log, alert, alert_created = FloorLogService.unknown_sighting(
         organization_id=org_id, camera=camera, event_time=event_time, snapshot=snapshot, floor=floor,
-        spoof=spoof, session_id=session_id,
+        spoof=spoof,
     )
     if log is None:
         # Organization without VMS / Access Control (or UNKNOWN_ALERTS_ALL_CAMERAS=false
@@ -511,53 +503,6 @@ def record_visitor_alert():
     if is_unknown:
         return _unknown_event(data, camera, org_id)
     return _visitor_event(data, camera, org_id, visitor_id)
-
-
-@bp.route('/person-session', methods=['POST'])
-def record_person_session():
-    """
-    A finished person tracking session from the face recognizer (core/person_sessions.py).
-    Body: {session_id, camera_id, organization_id?, outcome: recognized|unknown|spoof|no_face|uncertain,
-           reason?, entry_ts, exit_ts, duration_seconds, frames, person_frames, faces_detected,
-           usable_faces, poor_quality_faces, recognition_errors, face_status, exit_status,
-           person_type?, person_id?, confidence?, track_ids?, rejoins?, appearance?,
-           raise_alert?, snapshot? (base64 JPEG of the body, for the no-face alert)}
-    Stored once per session_id; outcome no_face with raise_alert also raises one
-    'person_no_face' alert. Sending the same session again is answered with duplicate: true.
-    """
-    if not _require_service_key():
-        return jsonify({'success': False, 'message': 'Unauthorized'}), 401
-
-    data = request.get_json(silent=True) or {}
-    if not data.get('session_id'):
-        return jsonify({'success': False, 'message': 'session_id required'}), 400
-    camera, org_id, error = _event_camera(data)
-    if error:
-        return error
-    if not org_id:
-        return jsonify({'success': False, 'message': 'camera_id or organization_id required'}), 400
-    if _recognition_off(camera) and data.get('raise_alert'):
-        # Frames already queued when recognition was switched off: keep the record, no alert
-        data = {**data, 'raise_alert': False}
-
-    try:
-        row, created, alert, alert_created = FloorLogService.person_session(
-            organization_id=org_id, camera=camera, data=data)
-        if camera is not None and alert_created:
-            CameraLogService.log(camera, 'recognition_result', 'warning',
-                                 'Person left without the face being seen: alert raised',
-                                 {'session_id': row.session_id, 'alert_id': alert.id}, source='backend')
-        db.session.commit()
-    except Exception as e:
-        db.session.rollback()
-        current_app.logger.exception(f"[INTERNAL] Could not store person session {data.get('session_id')}: {e}")
-        return jsonify({'success': False, 'message': 'Could not store the session'}), 500
-
-    if alert_created:
-        FloorLogService.publish(None, alert, True)
-        FloorLogService.notify_alert(alert)
-    return jsonify({'success': True, 'duplicate': not created, 'session': row.session_id, 'outcome': row.outcome,
-                    'alert_id': alert.id if alert else row.alert_id, 'alert_created': alert_created}), 200
 
 
 @bp.route('/lpr/event', methods=['POST'])
