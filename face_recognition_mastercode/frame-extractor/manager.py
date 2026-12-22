@@ -67,6 +67,9 @@ ERROR_AFTER_FAILURES = int(os.getenv("CAMERA_ERROR_AFTER_FAILURES", 3))
 STABLE_SECONDS = int(os.getenv("CAMERA_STABLE_SECONDS", 60))
 CAMERA_STATE_REDIS_URL = os.getenv("CAMERA_STATE_REDIS_URL", "")
 WORKER_LOCK_SECONDS = int(os.getenv("CAMERA_WORKER_LOCK_SECONDS", 30))
+# Cameras that appear together (start-up, a new organization) start this many seconds apart, so
+# 150 cameras don't launch 150 Python + GStreamer processes and RTSP sessions in the same second.
+START_STAGGER_SECONDS = max(0.0, float(os.getenv("CAMERA_START_STAGGER_SECONDS", 0.25)))
 # Optional: only run these organizations' cameras (comma-separated ids), e.g. one manager per site.
 ORGANIZATION_IDS = {o.strip() for o in os.getenv("CAMERA_ORGANIZATION_IDS", "").split(",") if o.strip()}
 
@@ -91,7 +94,11 @@ PREVIEW_KEY = "cam:preview:{}"
 def fetch_active_cameras():
     """Active cameras from the backend, or None if it can't be reached (keep what's running)."""
     try:
-        resp = requests.get(f"{ACCESS_HUB_URL}/api/internal/cameras/active", headers=_HEADERS, timeout=10)
+        # The backend filters too, so a manager that serves a few organizations doesn't download
+        # (and republish the processing switches of) every camera of every organization.
+        params = {"organization_ids": ",".join(sorted(ORGANIZATION_IDS))} if ORGANIZATION_IDS else None
+        resp = requests.get(f"{ACCESS_HUB_URL}/api/internal/cameras/active", headers=_HEADERS,
+                            params=params, timeout=10)
         resp.raise_for_status()
         cameras = resp.json()["data"]
     except (requests.RequestException, ValueError, KeyError) as e:
@@ -502,6 +509,7 @@ class CameraManager:
         for camera_id in [cid for cid in self.cameras if cid not in wanted]:
             self._remove(camera_id, "camera disabled or deleted")
 
+        launched = 0
         for camera_id, camera in wanted.items():
             managed = self.cameras.get(camera_id)
             if managed is not None and managed.fingerprint != fingerprint(camera):
@@ -509,7 +517,9 @@ class CameraManager:
                 managed.stop("settings changed")
                 managed = None
             if managed is None:
-                self.cameras[camera_id] = self._managed(camera)
+                managed = self.cameras[camera_id] = self._managed(camera)
+                managed.next_start = now + launched * START_STAGGER_SECONDS
+                launched += 1
 
     def restart(self, camera_ids, now):
         for camera_id in camera_ids:

@@ -11,6 +11,7 @@ import binascii
 
 from ..extensions import db
 from ..models import Image, PresenceEvent
+from ..utils.snapshot_codec import compact_snapshot
 
 SNAPSHOT_ENTITY = 'presence_event'
 # The recognizer sends ~30-60 KB crops; anything far bigger is not a snapshot
@@ -105,6 +106,7 @@ class AttendanceEventService:
 
         size = _valid_jpeg(snapshot) if snapshot else None
         if size:
+            snapshot, mime_type, size = compact_snapshot(snapshot, size)
             db.session.add(Image(
                 entity_type=SNAPSHOT_ENTITY,
                 entity_id=event.id,
@@ -112,7 +114,7 @@ class AttendanceEventService:
                 image_base64=snapshot,
                 image_type='snapshot',
                 file_size=size,
-                mime_type='image/jpeg',
+                mime_type=mime_type,
                 capture_device='camera',
                 capture_location=camera.name,
             ))

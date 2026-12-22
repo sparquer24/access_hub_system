@@ -20,3 +20,4 @@ __pycache__/
 # Unused duplicate copies of face_detector.pt (identical bytes, not referenced by code)
 face_detector_1.pt
 face_detector_10.pt
+/demo-results/

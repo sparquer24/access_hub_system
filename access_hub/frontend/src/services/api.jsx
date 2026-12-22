@@ -96,6 +96,10 @@ api.interceptors.response.use(
     }
     
     if (error.response?.status === 403) {
+      if (error.response.data?.error_code === 'ORGANIZATION_DISABLED' && error.response.data.session_blocked) {
+        tokenUtils.clearTokens();
+        if (window.location.pathname !== '/login') window.location.href = '/login';
+      }
       console.error('Access forbidden:', error.response.data?.message);
     } else if (error.response?.status >= 500) {
       console.error('Server error:', error.response.data?.message);
@@ -123,6 +127,7 @@ if (_tok) socketAuth.token = _tok;
 
 export const socket = io(`${API_BASE_URL}/stats`, {
   autoConnect: false,
+  transports: ['websocket'],
   withCredentials: false, // JWT doesn't need cookies
   auth: socketAuth,
 });

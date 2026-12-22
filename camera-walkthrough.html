@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access Hub entrance walkthrough</title>
+<style>
+body{font:16px/1.45 system-ui;color:#163049;margin:2em auto;padding:0 1em;max-width:1050px}
+table{border-collapse:collapse;width:100%;font-size:90%}
+th,td{border:1px solid #8796a2;padding:.35em;text-align:left;height:1.6em}
+button{float:right;background:#11594e;color:white;border:none;border-radius:6px;padding:1em}
+@media print{body{font-size:10pt;margin:0;padding:0}button{display:none}tr{break-inside:avoid}}
+</style>
+<button onclick="window.print()">Print sheet</button>
+<h1>Entrance walkthrough</h1>
+<p>Site __________________ Camera __________________ Height ______ Date and time __________________</p>
+<p>Circle one pass &nbsp; ○ Faces visible &nbsp; ○ Group crossing &nbsp; ○ Faces turned away</p>
+<p>Use participant numbers. Have an observer record each crossing independently before comparing the
+logs. Enter the expected role, time and direction. For a hidden face check for a boxed snapshot and
+alert. Leave identity unconfirmed when only a body is visible.</p>
+<table>
+<thead><tr><th>ID</th><th>Role</th><th>Time / in or out</th><th>Box seen?</th><th>Identity result</th>
+<th>Log / alert ID</th><th>Miss or duplicate?</th></tr></thead>
+<tbody></tbody>
+</table>
+<script>
+const body = document.querySelector('tbody')
+for (let i=1; i<=20; i++) {
+  const row = body.insertRow()
+  row.insertCell().textContent = String(i).padStart(2,'0')
+  for (let j=0; j<6; j++) row.insertCell()
+}
+</script>
+<p>Crossings ____ Missed ____ Wrong identities ____ Duplicates ____ Unverified ____ Missing evidence ____</p>
+<p>□ Checked attendance against the observer's list &nbsp; □ Reviewed evidence and notification status on two dashboards</p>
+<p>Follow-up __________________________________________________________________________________</p>
+</html>

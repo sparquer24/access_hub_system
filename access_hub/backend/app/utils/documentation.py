@@ -101,9 +101,9 @@ class APIDocumentationGenerator:
         
         try:
             # Import models
-            from app.models import user, employee, department, organization, attendance, leave
+            from app.models import user, employee, department, organization, attendance, leave_request
             
-            model_modules = [user, employee, department, organization, attendance, leave]
+            model_modules = [user, employee, department, organization, attendance, leave_request]
             
             for module in model_modules:
                 for name in dir(module):

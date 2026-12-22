@@ -54,6 +54,7 @@ def record_attendance_event(employee_id: str, event_type: str, ts: datetime, con
         logger.info(f"[DBClient] {event_type} recorded for employee {employee_id}")
     except Exception as e:
         logger.error(f"[DBClient] Failed to record {event_type} for {employee_id}: {e}")
+        return False
 
 
 def record_presence_event(person_type: str, person_id: str, ts: datetime, confidence: float = None,
@@ -91,6 +92,7 @@ def record_presence_event(person_type: str, person_id: str, ts: datetime, confid
         logger.info(f"[DBClient] {person_type} sighting recorded for {person_id}")
     except Exception as e:
         logger.error(f"[DBClient] Failed to record {person_type} sighting for {person_id}: {e}")
+        return False
 
 
 def send_camera_logs(events):
@@ -107,7 +109,8 @@ def send_camera_logs(events):
 
 
 def record_visitor_alert(visitor_id: str, event_type: str, camera_floor: str, ts: datetime,
-                         camera_id: str = None, organization_id: str = None, snapshot: str = None):
+                         camera_id: str = None, organization_id: str = None, snapshot: str = None,
+                         track_key: str = None):
     """
     POST to access_hub /api/internal/visitor-alert.
     event_type: 'authorized' or 'unauthorized'
@@ -119,6 +122,8 @@ def record_visitor_alert(visitor_id: str, event_type: str, camera_floor: str, ts
         "camera_floor":  camera_floor,
         "timestamp":     ts.isoformat() if isinstance(ts, datetime) else str(ts),
     }
+    if track_key:
+        payload["track_key"] = track_key
     if snapshot:
         payload["snapshot"] = snapshot
     _add_scope(payload, camera_id, organization_id)
@@ -131,5 +136,7 @@ def record_visitor_alert(visitor_id: str, event_type: str, camera_floor: str, ts
         )
         resp.raise_for_status()
         logger.info(f"[DBClient] VMS alert '{event_type}' recorded for visitor {visitor_id}")
+        return True
     except Exception as e:
         logger.error(f"[DBClient] Failed to record visitor alert for {visitor_id}: {e}")
+        return False

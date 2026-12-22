@@ -12,7 +12,8 @@ from dotenv import load_dotenv
 # Add the project root to sys.path if running as a script
 if __name__ == "__main__":
     sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
-    load_dotenv(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
+    # The project's one .env (repository root); inside Docker it is not there
+    load_dotenv(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".env"))
 
 from app import create_app
 from app.extensions import db, bcrypt

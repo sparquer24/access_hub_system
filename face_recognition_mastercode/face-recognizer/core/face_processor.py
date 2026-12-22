@@ -9,11 +9,14 @@ from services import qdrant_client  # type: ignore
 from services.db_client import record_attendance_event, record_visitor_alert, record_presence_event  # type: ignore
 from services.anti_spoof import load_anti_spoof  # type: ignore
 from core.event_gate import EventGate, RedisEventGate  # type: ignore
-from core.snapshot import snapshot_crop, encode_snapshot  # type: ignore
+from core.snapshot import snapshot_crop, encode_snapshot, boxed_person_snapshot  # type: ignore
 from core.face_quality import assess  # type: ignore
-from core.face_tracker import FaceTracker, UNKNOWN  # type: ignore
+from core.face_tracker import FaceTracker, UNKNOWN, head_fit, _iou as _box_iou  # type: ignore
+from core.face_budget import FaceBudget  # type: ignore
 from core.recent_faces import RecentFaces  # type: ignore
-from core.recent_bodies import RecentBodies, describe_body_colors, estimate_body_box, extract_body_signature  # type: ignore
+from core.recent_bodies import (  # type: ignore
+    RecentBodies, body_view_blocked, describe_body_colors, estimate_body_box, extract_body_signature,
+)
 from core.recognition_stats import RecognitionStats  # type: ignore
 from config import (  # type: ignore
     MIN_FACE_SIZE, EVENT_COOLDOWN_SECONDS, UNKNOWN_COOLDOWN_SECONDS, EVENT_MIN_HITS, EVENT_WINDOW_SECONDS,
@@ -31,11 +34,17 @@ from config import (  # type: ignore
     ANTI_SPOOF_MIN_SHARPNESS, ANTI_SPOOF_ALERT,
     UNKNOWN_RECHECK_SECONDS, RECHECK_GROWTH, RECHECK_HOPELESS_EYE_RATIO, FUSION_ENABLED, FUSION_MIN_FACES, FUSION_MAX_FACES, FUSION_MIN_VOTES,
     TRACK_EVENT_ONCE, RECOGNITION_STATS_SECONDS, UNKNOWN_SWAP_SIMILARITY,
+    CROWD_FACE_DISTANCE, CROWD_RECHECK_SECONDS, FACE_BUDGET_MS, MIN_FACES_PER_FRAME,
 )
 from utils.logger import setup_logger  # type: ignore
 
 # A held (face lost) box follows the person's last motion for at most this long, then stays put
 HOLD_MOTION_SECONDS = 1.0
+# Check order under the face budget: a face never checked counts as having waited this long
+NEW_FACE_WAIT_SECONDS = 1.0
+# A held box is not shown where it overlaps a face seen this frame this much (IoU): in a crowd,
+# the person is hidden behind that face, and their name would be drawn on someone else
+HELD_BOX_HIDDEN_IOU = 0.3
 
 logger = setup_logger("FaceProcessor")
 
@@ -115,6 +124,10 @@ class FaceProcessor:
         self.fusion_min_votes = FUSION_MIN_VOTES
         self.event_once = TRACK_EVENT_ONCE
         self.unknown_swap_similarity = UNKNOWN_SWAP_SIMILARITY
+        # Crowds: shorter re-check pacing next to other faces, bounded face work per frame
+        self.crowd_distance = CROWD_FACE_DISTANCE
+        self.crowd_recheck = CROWD_RECHECK_SECONDS
+        self.budget = FaceBudget(FACE_BUDGET_MS, MIN_FACES_PER_FRAME)
         self.stats = RecognitionStats(RECOGNITION_STATS_SECONDS, logger)
         # People confirmed in the last few minutes, to re-identify them on their next track
         self.recent = RecentFaces(REID_MEMORY_SECONDS, REID_MAX_FACES_PER_PERSON,
@@ -129,6 +142,7 @@ class FaceProcessor:
         self.snapshot_hold = SNAPSHOT_HOLD_SECONDS
         self.clock = time.monotonic
         self._held = []
+        self._pending_evidence = []
         # Why the last frame's recognition failed (embedding / search error), None when it worked
         self.last_error = None
 
@@ -159,20 +173,18 @@ class FaceProcessor:
 
         has_person_bboxes = "person_bboxes" in meta
         person_bboxes = meta.get("person_bboxes") or []
-        used_person_indices = set()
-        paired_persons = {}
-        for i, bbox in enumerate(bboxes):
-            if not bbox:
-                continue
-            p_idx = self._pair_face_to_person(bbox, person_bboxes, used_person_indices)
-            if p_idx is not None:
-                used_person_indices.add(p_idx)
-                paired_persons[i] = person_bboxes[p_idx]
+        pairs = self._pair_faces_to_persons(boxes, person_bboxes)  # face index -> person box index
+        used_person_indices = set(pairs.values())
+        paired_persons = {i: person_bboxes[j] for i, j in pairs.items()}
+        crowded = self._crowded(boxes)
+        if crowded:
+            self.stats.add("crowded", len(crowded))
 
         aligned_faces = []  # (index, aligned, quality)
         snapshot_offers = {}  # index -> quality score; offered once we know whom the face matched
         body_vecs = {}
         ts_now = meta["timestamp"]
+        to_check = []  # faces to align and judge this frame
         for i, bbox in enumerate(bboxes):
             box, track = boxes[i], tracks[i]
             if not bbox or box is None or track is None:
@@ -184,14 +196,14 @@ class FaceProcessor:
                 track.body_box = tuple(est_box)
             if p_box is not None:
                 track.person_seen = True  # the person detector found a body around this face
-            if self._can_skip_recognition(track, box, ts_now):
+            if self._can_skip_recognition(track, box, ts_now, crowded=i in crowded):
                 skip_id = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
                 logger.info("[TRACK %s] Skipping face recognition for %s=%s (confirmed %.1fs ago < %.1fs)",
                             track.id, skip_id[0], skip_id[1], abs(ts_now - track.last_verified_at),
-                            self.recognized_skip_seconds)
+                            self._skip_window(self.recognized_skip_seconds, i in crowded))
                 self.stats.add("skip_confirmed")
                 continue
-            recheck_skip = self._recheck_skip(track, box, ts_now)
+            recheck_skip = self._recheck_skip(track, box, ts_now, crowded=i in crowded)
             if recheck_skip is not None:
                 logger.debug("[TRACK %s] Not checked again yet: %s track, last checked %.1fs ago",
                              track.id, recheck_skip, abs(ts_now - track.last_checked_at))
@@ -206,6 +218,13 @@ class FaceProcessor:
                 logger.debug("[TRACK %s] Face %sx%s below MIN_FACE_SIZE=%s",
                              track.id, face.shape[1], face.shape[0], MIN_FACE_SIZE)
                 continue
+            to_check.append(i)
+
+        if not meta.get("crowd_mode"):
+            to_check = self._within_budget(to_check, tracks, boxes, ts_now)
+        work_started = time.perf_counter()
+        for i in to_check:
+            bbox, box, track, p_box = bboxes[i], boxes[i], tracks[i], paired_persons.get(i)
             align_started = time.perf_counter()
             aligned, landmarks = self.aligner.align_with_landmarks(image, box)
             self.stats.time("align", time.perf_counter() - align_started)
@@ -223,7 +242,7 @@ class FaceProcessor:
                     results[i] = {**self._create_no_face_result(), "not_a_face": True}
                     continue
                 if self.recent_bodies.enabled:
-                    body_vecs[i] = extract_body_signature(image, bbox, person_bbox=p_box)
+                    body_vecs[i] = self._body_signature(image, i, boxes, person_bboxes, pairs)
                     if body_vecs[i] is not None:
                         track.last_body_summary = describe_body_colors(image, bbox, person_bbox=p_box)
                 continue
@@ -238,7 +257,7 @@ class FaceProcessor:
                        bbox, quality.reason, quality.yaw, quality.pitch, quality.eye_distance, quality.sharpness)
             aligned_faces.append((i, aligned, quality))
             if self.recent_bodies.enabled:
-                body_vecs[i] = extract_body_signature(image, bbox, person_bbox=p_box)
+                body_vecs[i] = self._body_signature(image, i, boxes, person_bboxes, pairs)
                 if body_vecs[i] is not None:
                     track.last_body_summary = describe_body_colors(image, bbox, person_bbox=p_box)
                     if track.frames == 1:
@@ -246,6 +265,8 @@ class FaceProcessor:
 
         self._check_liveness(image, boxes, tracks, aligned_faces)
         voted = self._match(project_name, meta, tracks, [f for f in aligned_faces if f[2].ok], body_vecs=body_vecs)
+        if to_check:
+            self.budget.record(len(to_check), time.perf_counter() - work_started)
         self._offer_snapshots(image, bboxes, tracks, snapshot_offers, voted)
         self._match_turned_bodies(project_name, meta, tracks, aligned_faces, body_vecs)
         self._remember(meta, tracks)
@@ -259,11 +280,20 @@ class FaceProcessor:
             if bbox and box is not None and track is not None:
                 x1, y1, x2, y2 = box
                 results[i] = self._track_result(project_name, track, bbox, image[y1:y2, x1:x2])
+                if i in paired_persons:
+                    results[i]["body_box"] = paired_persons[i]
+                    result = results[i]
+                    if meta.get("person_evidence") and (result.get("pending") or result.get("body_only") or
+                            result.get("not_a_face") or (result.get("no_event") and result["status"] == "unknown")):
+                        result.pop("not_a_face", None)
+                        result["evidence"] = self._person_evidence(meta, image, track, paired_persons[i])
+                        result["status"] = "unverified"
                 self._note_confirmation(project_name, meta, track, results[i])
 
         self._record_events(project_name, meta, results, image, tracks)
-        body_ids = self._process_unmatched_bodies(project_name, meta, image, person_bboxes, used_person_indices, tracks)
-        self._hold_lost_people(meta, image, tracks, body_ids)
+        body_ids = self._process_unmatched_bodies(project_name, meta, image, person_bboxes, used_person_indices, tracks,
+                                                  face_boxes=boxes)
+        self._hold_lost_people(meta, image, tracks, body_ids, face_boxes=boxes)
         self.stats.time("frame", time.perf_counter() - frame_started)
         self.stats.maybe_log()
         return results
@@ -300,37 +330,152 @@ class FaceProcessor:
                 track.offer_snapshot(quality, snapshot_crop(image, bboxes[i]), identity=identity)
 
     @staticmethod
-    def _pair_face_to_person(face_bbox, person_bboxes, used_indices):
-        if not person_bboxes or not face_bbox:
-            return None
-        xc, yc, _, _ = map(float, face_bbox)
-        best_idx = None
-        best_area = None
-        for idx, pbox in enumerate(person_bboxes):
-            if idx in used_indices or not pbox or len(pbox) != 4:
+    def _pair_faces_to_persons(boxes, person_bboxes):
+        """
+        {face index: person box index}: each face (xyxy boxes, None = empty slot) to the person
+        box whose head spot it fills, one to one, best fits first (core.face_tracker.head_fit).
+        In a crowd the person boxes overlap and a face lies inside several of them; taking each
+        face's smallest box in turn gave faces the body of the person behind or beside them.
+        """
+        if not person_bboxes:
+            return {}
+        fits = []
+        for i, box in enumerate(boxes):
+            if box is None:
                 continue
-            px1, py1, px2, py2 = map(float, pbox)
-            pw = max(1.0, px2 - px1)
-            ph = max(1.0, py2 - py1)
-            if px1 - 0.10 * pw <= xc <= px2 + 0.10 * pw and py1 - 0.10 * ph <= yc <= py1 + 0.70 * ph:
-                area = pw * ph
-                if best_area is None or area < best_area:
-                    best_area = area
-                    best_idx = idx
-        return best_idx
+            for j, pbox in enumerate(person_bboxes):
+                if not pbox or len(pbox) != 4:
+                    continue
+                cost = head_fit(box, pbox)
+                if cost is not None:
+                    fits.append((cost, i, j))
+        fits.sort()
+        pairs, used = {}, set()
+        for _, i, j in fits:
+            if i in pairs or j in used:
+                continue
+            pairs[i] = j
+            used.add(j)
+        return pairs
 
-    def _process_unmatched_bodies(self, project_name, meta, image, person_bboxes, used_indices, face_tracks):
+    def _body_signature(self, image, i, boxes, person_bboxes, pairs):
+        """
+        Clothing signature of face i's person (their paired person box, else the region below the
+        face), or None when someone stands in front of that body (its clothes would be partly
+        theirs: remembered under this person's name, or matched to the person in front).
+        """
+        p_idx = pairs.get(i)
+        p_box = person_bboxes[p_idx] if p_idx is not None else None
+        xc, yc = (boxes[i][0] + boxes[i][2]) / 2, (boxes[i][1] + boxes[i][3]) / 2
+        bbox = [xc, yc, boxes[i][2] - boxes[i][0], boxes[i][3] - boxes[i][1]]
+        region = estimate_body_box(image.shape, bbox, person_bbox=p_box)
+        if region is None:
+            return None
+        others = [b for j, b in enumerate(boxes) if j != i and b is not None]
+        other_bodies = [b for j, b in enumerate(person_bboxes) if j != p_idx]
+        if body_view_blocked(region, boxes[i], others, other_bodies):
+            self.stats.add("body_blocked")
+            return None
+        return extract_body_signature(image, bbox, person_bbox=p_box)
+
+    def _crowded(self, boxes):
+        """Indices of faces (xyxy) with another face within crowd_distance face widths, centre to centre."""
+        if self.crowd_distance <= 0:
+            return set()
+        faces = [(i, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, max(b[2] - b[0], 1.0))
+                 for i, b in enumerate(boxes) if b is not None]
+        crowded = set()
+        for a in range(len(faces)):
+            ia, ax, ay, aw = faces[a]
+            for ib, bx, by, bw in faces[a + 1:]:
+                if ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 <= self.crowd_distance * max(aw, bw):
+                    crowded.update((ia, ib))
+        return crowded
+
+    def _skip_window(self, seconds, crowded):
+        """A skip / re-check window, shortened for a face next to other faces."""
+        if crowded and self.crowd_recheck > 0:
+            return min(seconds, self.crowd_recheck)
+        return seconds
+
+    def _within_budget(self, to_check, tracks, boxes, ts):
+        """
+        The faces to check this frame: all of them, or with a crowd in view as many as the face
+        budget allows. Undecided tracks first, then re-checks of decided ones (a known person or
+        stranger); within each, the one waiting longest since its last check (a new face counts
+        as waiting NEW_FACE_WAIT_SECONDS), then the larger face. Faces left over keep what their
+        track knows, and having waited longer, come first next frame.
+        """
+        limit = self.budget.limit()
+        if limit is None or len(to_check) <= limit:
+            return to_check
+
+        def order(i):
+            track, box = tracks[i], boxes[i]
+            decided = (track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score) is not None
+                       or track.is_unknown(self.min_unknown_votes, self.min_votes))
+            since = track.last_checked_at if track.last_checked_at is not None else track.first_seen - NEW_FACE_WAIT_SECONDS
+            return (decided, since, -(box[2] - box[0]))
+
+        chosen = sorted(to_check, key=order)[:limit]
+        self.stats.add("deferred", len(to_check) - len(chosen))
+        logger.debug("Face budget: checking %d of %d faces (%.0f ms per face)", len(chosen), len(to_check),
+                     self.budget.cost_ms)
+        return sorted(chosen)
+
+    @staticmethod
+    def _anonymous_key(track):
+        return f"{track.first_seen:.6f}-{track.id}"
+
+    def _person_evidence(self, meta, image, track, box):
+        """Keep one anonymous observation per persistent track, never an attendance event."""
+        track.person_frames += 1
+        if not track.has_face_evidence and not track.body_moved:
+            return False
+        if (track.evidence_sent or track.recorded or not meta.get("camera_id")
+                or track.person_frames < 2 or meta["timestamp"] - track.first_seen < 1.0):
+            return False
+        try:
+            photo = boxed_person_snapshot(image, box)
+            if not photo:
+                return False
+            send = partial(record_visitor_alert,
+                visitor_id="unknown", event_type="person_unverified", camera_floor=meta["camera_floor"],
+                ts=_to_datetime(track.first_seen), camera_id=meta["camera_id"],
+                organization_id=meta["organization_id"], snapshot=photo, track_key=self._anonymous_key(track))
+            # Allow a face decision and its best-photo hold to finish first.
+            # Keep only the encoded crop, never the original camera frame.
+            self._pending_evidence.append((self.clock() + self.snapshot_hold + 3, track, send))
+            track.evidence_sent = True
+            return False
+        except Exception:
+            logger.exception("Failed to capture person evidence for track %s", track.id)
+            return False
+
+    def _process_unmatched_bodies(self, project_name, meta, image, person_bboxes, used_indices, face_tracks,
+                                  face_boxes=None):
         """Follow person-detector boxes with no face; returns the ids of the tracks they updated."""
-        unmatched = [p for idx, p in enumerate(person_bboxes) if idx not in used_indices and p and len(p) == 4]
+        unmatched_idx = [idx for idx, p in enumerate(person_bboxes) if idx not in used_indices and p and len(p) == 4]
+        unmatched = [person_bboxes[idx] for idx in unmatched_idx]
         if not unmatched:
             return set()
         exclude_ids = {t.id for t in face_tracks if t is not None}
         body_tracks = self.tracker.update_bodies(meta["camera_key"], meta["timestamp"], unmatched, exclude_track_ids=exclude_ids)
+        faces = [b for b in (face_boxes or []) if b is not None]
         live_bodies = []
-        for pbox, track in zip(unmatched, body_tracks):
+        for idx, pbox, track in zip(unmatched_idx, unmatched, body_tracks):
             if track is None:
                 continue
-            body_vec = extract_body_signature(image, None, person_bbox=pbox) if self.recent_bodies.enabled else None
+            if meta.get("person_evidence") and not (track.has_face_evidence or track.body_moved):
+                track.person_frames += 1
+                continue
+            body_vec = None
+            if self.recent_bodies.enabled:
+                others = [p for j, p in enumerate(person_bboxes) if j != idx]
+                if body_view_blocked(pbox, None, faces, others):
+                    self.stats.add("body_blocked")
+                else:
+                    body_vec = extract_body_signature(image, None, person_bbox=pbox)
             summary = describe_body_colors(image, None, person_bbox=pbox)
             if summary:
                 track.last_body_summary = summary
@@ -340,7 +485,7 @@ class FaceProcessor:
                 self._vote_recent_body(project_name, meta, track, body_vec)
                 identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
             px1, py1, px2, py2 = [int(v) for v in pbox]
-            if identity is not None:
+            if identity is not None and (not meta.get("person_evidence") or self._face_confirmed(track)):
                 kind, person_id = identity
                 score = track.mean_score(identity)
                 live_bodies.append({
@@ -353,13 +498,17 @@ class FaceProcessor:
                     "event": False,
                     "track_id": track.id,
                 })
-            # Do not emit 'verifying'/'unknown' boxes for faceless body detections (chairs, plants,
-            # or people facing away who have never been identified); keep the silent body track only.
+            elif meta.get("person_evidence"):
+                live_bodies.append({
+                    "box": [px1, py1, px2, py2], "status": "unverified", "track_id": track.id,
+                    "person_type": None, "person_id": None, "score": None,
+                    "event": self._person_evidence(meta, image, track, pbox),
+                })
         if live_bodies:
             meta["_live_body_results"] = live_bodies
         return {t.id for t in body_tracks if t is not None}
 
-    def _hold_lost_people(self, meta, image, face_tracks, body_ids):
+    def _hold_lost_people(self, meta, image, face_tracks, body_ids, face_boxes=None):
         """
         A person their face confirmed, whose face the detector lost this frame (turned 180 degrees
         away, looked down, walked behind someone), keeps their named box in the live view for as
@@ -369,6 +518,7 @@ class FaceProcessor:
         """
         ts = meta["timestamp"]
         seen = {t.id for t in face_tracks if t is not None} | set(body_ids or ())
+        faces_now = [b for b in (face_boxes or []) if b is not None]
         frame_h, frame_w = image.shape[:2]
         held = []
         for track in self.tracker.tracks(meta["camera_key"]):
@@ -385,8 +535,13 @@ class FaceProcessor:
                 x1, y1, x2, y2 = (x1 + track.velocity[0] * dt, y1 + track.velocity[1] * dt,
                                   x2 + track.velocity[0] * dt, y2 + track.velocity[1] * dt)
             w, h = x2 - x1, y2 - y1
+            inside = max(0.0, min(x2, frame_w) - max(x1, 0.0)) * max(0.0, min(y2, frame_h) - max(y1, 0.0))
+            if inside < 0.5 * max(w * h, 1.0):
+                continue  # walked out of the frame: a box pinned to the border would sit on the next people
             x1, y1 = min(max(0.0, x1), frame_w - w), min(max(0.0, y1), frame_h - h)
             x2, y2 = x1 + w, y1 + h
+            if any(_box_iou((x1, y1, x2, y2), face) >= HELD_BOX_HIDDEN_IOU for face in faces_now):
+                continue  # another face is seen there: this person is behind them (crowd)
             item = {
                 "box": [int(x1), int(y1), int(x2), int(y2)],
                 "status": "known",
@@ -409,20 +564,21 @@ class FaceProcessor:
 
     # ── evidence ─────────────────────────────────────────────────────────────
 
-    def _can_skip_recognition(self, track, box, ts):
+    def _can_skip_recognition(self, track, box, ts, crowded=False):
         """
         Skip redundant SCRFD/ArcFace/Qdrant work on a track already confirmed & live
-        within recognized_skip_seconds, unless the face grew notably closer during snapshot_hold.
+        within recognized_skip_seconds (crowd_recheck next to other faces), unless the face grew
+        notably closer during snapshot_hold.
         Requires at least 2 agreeing votes (and event_gate min_hits) before caching.
         """
         if self.recognized_skip_seconds <= 0 or track.last_verified_at is None:
             return False
         if not track.linked_by_overlap:
             return False  # joined by proximity / body box: may be someone else, check the face
-        if abs(ts - track.last_verified_at) >= self.recognized_skip_seconds:
+        if abs(ts - track.last_verified_at) >= self._skip_window(self.recognized_skip_seconds, crowded):
             return False
         identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
-        if identity is None or identity not in track.face_supported:
+        if identity is None or identity != self._face_identity(track):
             return False  # a clothing-only match keeps being checked against the face
         if track.known_counts().get(identity, 0) < max(2, getattr(self.events, "min_hits", 1)):
             return False
@@ -433,18 +589,19 @@ class FaceProcessor:
             return False
         return True
 
-    def _recheck_skip(self, track, box, ts):
+    def _recheck_skip(self, track, box, ts, crowded=False):
         """
         'unknown' or 'unjudgeable' when this face needn't be aligned and embedded again yet,
         else None. A decided stranger ('unknown'), or a face that has stayed too small / turned
         to judge since it appeared ('unjudgeable'), can only change its track's result when the
-        view changes: it is checked every unknown_recheck seconds, or at once when the face got
+        view changes: it is checked every unknown_recheck seconds (crowd_recheck next to other
+        faces, where someone else steps into the box more easily), or at once when the face got
         recheck_growth times wider (came closer). Never while liveness is being decided, nor
         for a box that didn't overlap its track's last one (someone else may have stepped in).
         """
         if self.unknown_recheck <= 0 or track.last_checked_at is None or not track.linked_by_overlap:
             return None
-        if abs(ts - track.last_checked_at) >= self.unknown_recheck:
+        if abs(ts - track.last_checked_at) >= self._skip_window(self.unknown_recheck, crowded):
             return None
         width = max(float(box[2] - box[0]), 1.0)
         if self.recheck_growth > 0 and width >= track.last_checked_width * self.recheck_growth:
@@ -469,8 +626,8 @@ class FaceProcessor:
         for track in tracks:
             if track is None:
                 continue
-            identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
-            if identity is None or identity not in track.face_supported:
+            identity = self._face_identity(track)
+            if identity is None:
                 continue
             if not track.face_matched_recently(identity, ts, 0):
                 continue  # only a face that matched them in this frame re-arms the skip window
@@ -591,8 +748,7 @@ class FaceProcessor:
                     continue  # a lookup failed, so "no match" may be wrong: never count it as unknown
 
             identity, score, anchored = outcome
-            if identity == UNKNOWN:
-                self._check_stranger_swap(project_name, meta, tracks, i, similarity.get(i), embedding, quality)
+            self._check_face_swap(project_name, meta, tracks, i, similarity.get(i), embedding, quality, identity)
             track = self._check_handover(project_name, meta, tracks, i, identity, weak_person)
             if track.first_verify_at is None:
                 track.first_verify_at = meta["timestamp"]
@@ -607,24 +763,28 @@ class FaceProcessor:
         self._apply_fused(project_name, meta, fused_tracks, fused_people, search_failed)
         return voted
 
-    def _check_stranger_swap(self, project_name, meta, tracks, i, similarity, embedding, quality):
+    def _check_face_swap(self, project_name, meta, tracks, i, similarity, embedding, quality, identity=None):
         """
-        A clear face on a decided-unknown track that hardly resembles the track's earlier faces is
-        someone else who stepped into the spot (the track follows the box, not the person): the
-        face gets a new track (tracks updated), so that stranger is reported with their own photo.
+        A clear face on a track not confirmed as anyone (a stranger's, or one still being verified)
+        that hardly resembles the track's earlier faces is someone else who stepped into the spot:
+        the track follows the box, not the person, and in a crowd two people's boxes swap easily.
+        The face gets a new track (tracks updated), so the two people's matches don't mix and a
+        stranger is reported with their own photo. A confirmed person's track: _check_handover.
+        A face that matched the person the track's earlier faces matched (`identity`, this face's
+        result) is a poor view of them, never someone else.
         """
         track = tracks[i]
         if self.unknown_swap_similarity <= 0 or similarity is None or similarity >= self.unknown_swap_similarity:
             return
         if track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score) is not None:
             return  # a confirmed person's track: _check_handover decides
-        if not track.is_unknown(self.min_unknown_votes, self.min_votes):
+        if identity not in (None, UNKNOWN) and track.known_counts(face_only=True).get(identity):
             return
         new = self.tracker.hand_over(meta["camera_key"], track, meta["timestamp"])
         new.add_fusion_face(np.asarray(embedding, dtype=np.float32).copy(), quality.score)
         self.stats.add("stranger_swaps")
-        logger.info("[TRACK %s] Face no longer resembles this stranger (similarity %.2f < %.2f): someone else, "
-                    "new track %s", track.id, similarity, self.unknown_swap_similarity, new.id)
+        logger.info("[TRACK %s] Face no longer resembles this track's earlier faces (similarity %.2f < %.2f): "
+                    "someone else, new track %s", track.id, similarity, self.unknown_swap_similarity, new.id)
         for j, t in enumerate(tracks):
             if t is track:
                 tracks[j] = new
@@ -634,7 +794,7 @@ class FaceProcessor:
         Keep this frame's good faces on their tracks. Returns ([track], [fused embedding], {face
         index: similarity}): the fused embeddings of the undecided tracks that got a new face and
         have at least fusion_min_faces of them, and how much each face resembles its track's
-        earlier faces (cosine to their weighted mean; for _check_stranger_swap).
+        earlier faces (cosine to their weighted mean; for _check_face_swap).
         """
         updated = {}
         similarity = {}
@@ -693,7 +853,6 @@ class FaceProcessor:
             identity = (kind, person_id)
             track.fused = (identity, score, faces, self.fusion_min_votes)
             self.stats.add("fused_hits")
-            track.face_supported.add(identity)  # the fused face is the track's own faces
             decided = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
             if decided == identity:
                 track.note_face_match(identity, score, meta["timestamp"])
@@ -864,10 +1023,13 @@ class FaceProcessor:
     def _moved(self, track):
         return self.static_after <= 0 or track.moved(self.static_min_shift, self.static_min_growth)
 
+    def _face_identity(self, track):
+        """The person the track's own faces confirm, clothing matches left out (Track.identity), or None."""
+        return track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score, face_only=True)
+
     def _face_confirmed(self, track):
-        """The track's confirmed person, if their own face (not only their clothes) voted for them."""
-        identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
-        return identity is not None and identity in track.face_supported
+        """The track's person is confirmed by their own face, not (partly) by their clothes."""
+        return self._face_identity(track) is not None
 
     def _timed_out(self, track, since):
         return self.verify_timeout > 0 and abs(track.last_seen - since) >= self.verify_timeout
@@ -904,7 +1066,7 @@ class FaceProcessor:
         static = self._is_static(track)
         identity = track.identity(self.min_votes, self.min_agreement, self.strong_votes, self.strong_score)
         if identity is not None:
-            by_face = identity in track.face_supported
+            by_face = identity == self._face_identity(track)
             if static and not by_face:
                 return not_a_face  # an object that resembles someone's clothes
             if liveness == "pending" and track.liveness:
@@ -979,8 +1141,8 @@ class FaceProcessor:
 
     def _record_events(self, project_name, meta, results, image, tracks=None):
         """
-        Feed this frame's decided identities to the event gate (each identity once per
-        frame, so two strangers in one frame don't count as two sightings of "unknown")
+        Feed decided identities to the event gate. Distinct anonymous tracks must
+        neither confirm one another nor suppress one another during cooldown.
         and record the events it lets through (sent after SNAPSHOT_HOLD_SECONDS, see _hold).
         """
         tracks = tracks or [None] * len(results)
@@ -989,12 +1151,26 @@ class FaceProcessor:
         for idx, result in enumerate(results):
             identity = self._identity(project_name, result)
             if identity is not None:
+                if identity[0] in ("unknown", "spoof") and tracks[idx] is not None:
+                    identity = (identity[0], self._anonymous_key(tracks[idx]))
                 by_identity.setdefault(identity, []).append(idx)
 
         for (kind, identity), indices in by_identity.items():
             if kind == "spoof" and not ANTI_SPOOF_ALERT:
                 continue
             unknown_like = kind in ("unknown", "spoof")
+            key = (kind, identity, camera_key)
+            visit = None
+            if self.event_once and not unknown_like and self.events.cooldown > 0:
+                key = (kind, identity, meta.get("organization_id"), camera_key)
+                visit = (key, meta["timestamp"])
+                if self.events.present(*visit):
+                    for i in indices:
+                        if tracks[i] is not None:
+                            tracks[i].evidence_sent = True
+                            tracks[i].visit_confirmed = True
+                    self._count_blocked_repeat(meta, tracks, indices, (kind, identity), False)
+                    continue
             if self.event_once:
                 # A track that already recorded this identity never records it again: the repeat
                 # would carry the same arrival time (track.first_seen) and say nothing new.
@@ -1003,7 +1179,6 @@ class FaceProcessor:
                     self._count_blocked_repeat(meta, tracks, indices, (kind, identity), unknown_like)
                     continue
                 indices = fresh
-            key = (kind, identity, camera_key)
             if unknown_like:
                 first_seen = self.events.observe(key, meta["timestamp"], cooldown=self.unknown_cooldown)
             else:
@@ -1026,7 +1201,7 @@ class FaceProcessor:
                         None if track is None else track.id, meta["timestamp"] - first_seen)
             self._hold(send, image, results[best], track,
                        UNKNOWN if kind == "unknown" else (None if kind == "spoof" else (kind, identity)),
-                       record_key=(kind, identity))
+                       record_key=(kind, identity), visit=visit)
 
     def _count_blocked_repeat(self, meta, tracks, indices, key, unknown_like):
         """
@@ -1067,15 +1242,15 @@ class FaceProcessor:
             looks_like = counts.most_common(1)[0][0] if counts else None
             logger.warning("[SPOOF] Face on a photo/screen at camera %s (liveness %.2f, resembles %s)",
                            meta["camera_key"], result.get("liveness") or 0.0, looks_like)
-            return partial(alert, visitor_id="unknown", event_type="spoof")
+            return partial(alert, visitor_id="unknown", event_type="spoof", track_key=identity)
         if kind == "unknown":
             # The snapshot is the alert's preview in the web app
-            return partial(alert, visitor_id="unknown", event_type="unauthorized")
+            return partial(alert, visitor_id="unknown", event_type="unauthorized", track_key=identity)
         return partial(alert, visitor_id=identity, event_type="authorised")
 
     # ── held events: wait a moment for a better snapshot ─────────────────────
 
-    def _hold(self, send, image, result, track, identity=None, record_key=None):
+    def _hold(self, send, image, result, track, identity=None, record_key=None, visit=None):
         """
         Send the event after snapshot_hold seconds, with the best view its track has by
         then of `identity` (a face that matched them; any view for a spoof): people are
@@ -1090,7 +1265,7 @@ class FaceProcessor:
             except Exception as e:
                 logger.warning(f"Could not cut snapshot: {e}")
         held = {"due": self.clock() + self.snapshot_hold, "send": send, "track": track, "fallback": fallback,
-                "identity": identity, "record_key": record_key}
+                "identity": identity, "record_key": record_key, "visit": visit}
         if self.snapshot_hold > 0:
             self._held.append(held)
         else:
@@ -1098,15 +1273,21 @@ class FaceProcessor:
 
     def flush_events(self, force=False):
         """Send the held events whose wait is over (all of them with force, e.g. on shutdown)."""
-        if not self._held:
-            return
         now = self.clock()
         due = [h for h in self._held if force or h["due"] <= now]
-        if not due:
-            return
         self._held = [h for h in self._held if not (force or h["due"] <= now)]
         for held in due:
             self._send(held)
+        pending, self._pending_evidence = self._pending_evidence, []
+        for deadline, track, send in pending:
+            if not force and now < deadline:
+                self._pending_evidence.append((deadline, track, send))
+            elif not track.recorded and not getattr(track, 'visit_confirmed', False):
+                try:
+                    track.evidence_sent = send() is not False
+                except Exception:
+                    track.evidence_sent = False
+                    logger.exception("Could not send person evidence for track %s", track.id)
 
     @staticmethod
     def _snapshot(track, identity):
@@ -1114,13 +1295,15 @@ class FaceProcessor:
             return None
         return track.best_crop if identity is None else track.snapshot_for(identity)
 
-    @staticmethod
-    def _send(held):
+    def _send(self, held):
         crop = FaceProcessor._snapshot(held["track"], held.get("identity"))
         if crop is None:
             crop = held["fallback"]
         try:
-            held["send"](snapshot=encode_snapshot(crop))
+            if held["send"](snapshot=encode_snapshot(crop)) is False:
+                raise RuntimeError("Event was not accepted by Access Hub")
+            if held.get("visit"):
+                self.events.present(*held["visit"], accepted=True)
         except Exception as e:
             # One failed event must not drop the others
             logger.error(f"Could not record event: {e}")

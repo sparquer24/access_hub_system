@@ -56,6 +56,58 @@ def estimate_body_box(image_shape, face_bbox, person_bbox=None):
     return (x1, y1, x2, y2)
 
 
+# Someone in front of a person covers part of their body box. Their clothes would then be
+# partly the other person's, in memory and in matches (in a crowd, the person behind would
+# take the name of the one in front). Only the centre strip of the box is described (see
+# extract_body_signature), so only cover of that strip counts.
+BODY_STRIP = (12 / 64, 52 / 64)
+# A face covering this share of its own area inside the body (below the person's own head),
+# or a person box at least as close to the camera covering this share of the strip, blocks it.
+BODY_BLOCKING_SHARE = 0.3
+
+
+def _area(box):
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _intersection(a, b):
+    return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+
+
+def body_view_blocked(region, own_face=None, other_faces=(), other_bodies=()):
+    """
+    True when someone else stands in front of body `region` (x1, y1, x2, y2), so its clothes
+    can't be told from theirs: another face (xyxy) lies in the body below this person's head
+    (a person nearer the camera), or another person box (xyxy) whose bottom is at least as
+    low, i.e. no farther away, covers much of the body's centre strip. `own_face` (xyxy) is
+    this person's face; without it the top fifth of the region is taken as the head.
+    People behind (higher in the frame) and beside at head height don't block.
+    """
+    if region is None:
+        return False
+    x1, y1, x2, y2 = [float(v) for v in region]
+    w, h = max(x2 - x1, 1.0), max(y2 - y1, 1.0)
+    head_bottom = float(own_face[3]) if own_face is not None else y1 + 0.2 * h
+    torso = (x1, max(y1, head_bottom), x2, y2)
+    if torso[3] > torso[1]:
+        for face in other_faces:
+            if face is None:
+                continue
+            area = _area(face)
+            if area > 0 and _area(_intersection(face, torso)) >= BODY_BLOCKING_SHARE * area:
+                return True
+    strip = (x1 + BODY_STRIP[0] * w, y1, x1 + BODY_STRIP[1] * w, y2)
+    strip_area = _area(strip)
+    for body in other_bodies:
+        if body is None or len(body) != 4:
+            continue
+        if float(body[3]) < y2 - 0.05 * h:
+            continue  # its feet are higher in the frame: farther away, behind this person
+        if strip_area > 0 and _area(_intersection(body, strip)) >= BODY_BLOCKING_SHARE * strip_area:
+            return True
+    return False
+
+
 def _region_hist(hsv_patch):
     # Mask out near-black shadows/padding (V < 25) so background darkness doesn't dominate
     mask = cv2.inRange(hsv_patch, np.array([0, 0, 25], dtype=np.uint8), np.array([180, 255, 255], dtype=np.uint8))

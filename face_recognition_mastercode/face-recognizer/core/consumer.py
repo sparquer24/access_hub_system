@@ -1,5 +1,6 @@
 from core.message_parser import MessageParser  # type: ignore
 from core.face_processor import FaceProcessor  # type: ignore
+from core.face_tracker import FaceTracker
 from core.image_publisher import ImagePublisher  # type: ignore
 from core.rabbitmq_manager import RabbitMQManager  # type: ignore
 from core.live_view import LiveViewPublisher  # type: ignore
@@ -25,14 +26,18 @@ def _loggable(results):
 
 
 class FrameProcessor:
-    def __init__(self, watchdog=None):
+    def __init__(self, watchdog=None, input_queue=INPUT_QUEUE, lease=None):
         # utils/stall_watchdog.StallWatchdog: exits the process if one frame never finishes
         self.watchdog = watchdog
+        # The queue of this recognizer's shard, and the lease that proves it owns the shard
+        self.input_queue = input_queue
+        self.lease = lease
         self.message_parser = MessageParser()
         self.face_processor = FaceProcessor()
+        self.preview_tracker = FaceTracker()
         self.rabbitmq_manager = RabbitMQManager(
             RABBITMQ_HOST, RABBITMQ_PORT,
-            INPUT_QUEUE, STREAM_QUEUE, ALERT_QUEUE
+            self.input_queue, STREAM_QUEUE, ALERT_QUEUE
         )
         self.image_publisher = ImagePublisher(
             self.rabbitmq_manager.get_channel(),
@@ -47,12 +52,26 @@ class FrameProcessor:
         """Per-camera processing counters (and the last recognition error) for the web app."""
         recognized = sum(1 for r in results if r.get("status") in ("recognized", "authorised"))
         error = getattr(self.face_processor, "last_error", None)
+        if meta.get("person_evidence") and "person_bboxes" not in meta:
+            error = "Person evidence unavailable. Check person detector settings and model."
         self.runtime.record(meta, faces=len([b for b in bboxes if b]), recognized=recognized,
                             error=error if isinstance(error, str) else None)
 
     def _detect_only(self, ch, method, properties, body, image, bboxes, meta):
         """Recognition is off for this camera: faces are shown in the live view, never matched."""
         results = [{"status": "no_face"} for _ in bboxes]
+        if meta.get("person_evidence"):
+            boxes = [
+                box
+                for box in meta.get("person_bboxes", [])
+                if not any(face and box[0] <= face[0] <= box[2] and box[1] <= face[1] <= box[3]
+                           for face in bboxes)
+            ]
+            tracks = self.preview_tracker.update_bodies(meta["camera_key"], meta["timestamp"], boxes)
+            meta["_live_body_results"] = [
+                {"box": box, "status": "unverified", "event": False}
+                for box, track in zip(boxes, tracks) if track and track.body_moved
+            ]
         self._publish_live(meta, properties, body, image, bboxes, results)
         self._record(meta, bboxes, results)
         ch.basic_ack(delivery_tag=method.delivery_tag)
@@ -160,7 +179,7 @@ class FrameProcessor:
         channel = self.rabbitmq_manager.get_channel()
         channel.basic_qos(prefetch_count=PREFETCH_COUNT)
         channel.basic_consume(
-            queue=INPUT_QUEUE,
+            queue=self.input_queue,
             on_message_callback=self.process_message,
             auto_ack=False
         )
@@ -181,6 +200,9 @@ class FrameProcessor:
                 self.face_processor.flush_events()
             except Exception as e:
                 logger.warning(f"Sending held events failed: {e}")
+            if self.lease is not None:
+                # LeaseLost leaves start_consuming(); its `finally` still sends the held events
+                self.lease.keep()
             connection.call_later(FLUSH_INTERVAL_SECONDS, tick)
 
         connection.call_later(FLUSH_INTERVAL_SECONDS, tick)

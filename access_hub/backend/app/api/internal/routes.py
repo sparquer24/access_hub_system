@@ -16,7 +16,7 @@ from ...models.attendance import AttendanceRecord
 from ...models.visitor import OrganizationVisitor
 from ...extensions import db, socketio
 from ...utils.org_time import utc_to_org_local
-from ...utils.modules import has_module, EMPLOYEE_ATTENDANCE
+from ...utils.modules import has_module, EMPLOYEE_ATTENDANCE, active_org_id
 from ...services.floor_log_service import FloorLogService, REASON_LABELS
 
 bp = Blueprint('internal', __name__, url_prefix='/api/internal')
@@ -52,7 +52,9 @@ def _camera_config(camera):
 
 
 def _active_cameras():
-    return Camera.query.filter(Camera.deleted_at == None, Camera.is_active == True)
+    return Camera.query.join(Camera.organization).filter(
+        Camera.deleted_at.is_(None), Camera.is_active.is_(True),
+        Organization.is_active.is_(True), Organization.deleted_at.is_(None))
 
 
 def _reject_event(camera, status_code, message, kind, details=None):
@@ -76,6 +78,8 @@ def _event_camera(data):
         camera = Camera.query.filter(Camera.id == camera_id, Camera.deleted_at == None).first()
         if not camera:
             return None, None, (jsonify({'success': False, 'message': f'Camera {camera_id} not found or inactive'}), 404)
+        if not active_org_id(camera.organization_id):
+            return None, None, (jsonify(success=False, message='Organization is inactive'), 403)
         if not camera.is_active:
             # A disabled camera must never produce events (frames still queued when it was disabled)
             return None, None, _reject_event(camera, 404, f'Camera {camera_id} not found or inactive', 'Event')
@@ -86,6 +90,8 @@ def _event_camera(data):
 
     if not org_id and os.getenv('REQUIRE_EVENT_ORGANIZATION', 'false').lower() == 'true':
         return None, None, (jsonify({'success': False, 'message': 'camera_id or organization_id required'}), 400)
+    if org_id and not active_org_id(org_id):
+        return None, None, (jsonify(success=False, message='Organization is inactive'), 403)
     return None, org_id, None
 
 
@@ -124,8 +130,12 @@ def list_active_cameras():
 
     query  = _active_cameras()
     org_id = request.args.get('organization_id')
+    # A camera manager that serves only some organizations asks for just those
+    org_ids = [o.strip() for o in (request.args.get('organization_ids') or '').split(',') if o.strip()]
     if org_id:
         query = query.filter(Camera.organization_id == org_id)
+    if org_ids:
+        query = query.filter(Camera.organization_id.in_(org_ids))
     cameras = query.all()
 
     # Periodic re-sync of the processing switches the pipeline enforces (in case Redis
@@ -134,6 +144,8 @@ def list_active_cameras():
     everything = Camera.query.filter(Camera.deleted_at == None)
     if org_id:
         everything = everything.filter(Camera.organization_id == org_id)
+    if org_ids:
+        everything = everything.filter(Camera.organization_id.in_(org_ids))
     CameraRuntimeService.publish_config(everything.all(), bump=False)
 
     return jsonify({'success': True, 'data': [_camera_config(c) for c in cameras]}), 200
@@ -163,7 +175,8 @@ def camera_heartbeat(camera_id):
     statuses = ('online', 'offline', 'error', 'connecting', 'disconnected')
     if data.get('status') not in statuses:
         return jsonify({'success': False, 'message': f"status must be one of {', '.join(statuses)}"}), 400
-    if not Camera.query.filter(Camera.id == camera_id, Camera.deleted_at == None).first():
+    if not Camera.query.join(Camera.organization).filter(
+            Camera.id == camera_id, Camera.deleted_at.is_(None), Organization.is_active.is_(True)).first():
         return jsonify({'success': False, 'message': f"Camera '{camera_id}' not found"}), 404
 
     data['error_message'] = redact(data.get('error_message'))[:1000] if data.get('error_message') else None
@@ -227,9 +240,13 @@ def _employee_event(data, camera, org_id, event_type=None):
     if not employee:
         former = Employee.query.filter_by(id=employee_id).first() if employee_id else None
         if former is not None and (not org_id or former.organization_id == org_id):
+            if not active_org_id(former.organization_id):
+                return jsonify(success=False, message='Organization is inactive'), 403
             return _former_employee_event(data, camera, former)
         return _reject_event(camera, 404, 'Employee not found or inactive', kind, {'employee_id': employee_id})
 
+    if not active_org_id(employee.organization_id):
+        return jsonify(success=False, message='Organization is inactive'), 403
     # A camera may only record its own organization's employees
     if org_id and employee.organization_id != org_id:
         current_app.logger.warning(
@@ -334,6 +351,8 @@ def _visitor_event(data, camera, org_id, visitor_id):
     visitor = OrganizationVisitor.query.filter_by(id=visitor_id).first()
     if not visitor:
         return _reject_event(camera, 404, 'Visitor not found', 'Visitor event', {'visitor_id': visitor_id})
+    if not active_org_id(visitor.organization_id):
+        return jsonify(success=False, message='Organization is inactive'), 403
     # A camera may only report its own organization's visitors
     if org_id and visitor.organization_id != org_id:
         current_app.logger.warning(
@@ -387,9 +406,19 @@ def _unknown_event(data, camera, org_id):
     snapshot = data.get('snapshot') or data.get('annotated_image_base64')
     floor = None if camera else data.get('camera_floor')
     spoof = (data.get('event_type') or '').lower() == 'spoof'
+    person_only = data.get('event_type') == 'person_unverified'
+    track_key = data.get('track_key')
+    if track_key is not None and (not isinstance(track_key, str) or not 1 <= len(track_key) <= 100):
+        return jsonify(success=False, message='Invalid track key'), 400
+    if person_only:
+        if not camera or (camera.source_config or {}).get('person_evidence', camera.visitor_tracking_enabled) is not True:
+            return jsonify(success=False, message='Person evidence disabled'), 409
+        from ...services.attendance_event_service import _valid_jpeg
+        if not _valid_jpeg(snapshot) or not track_key:
+            return jsonify(success=False, message='Person evidence requires a snapshot and track'), 400
     log, alert, alert_created = FloorLogService.unknown_sighting(
         organization_id=org_id, camera=camera, event_time=event_time, snapshot=snapshot, floor=floor,
-        spoof=spoof,
+        spoof=spoof, person_only=person_only, track_key=track_key,
     )
     if log is None:
         # Organization without VMS / Access Control (or UNKNOWN_ALERTS_ALL_CAMERAS=false
@@ -400,6 +429,7 @@ def _unknown_event(data, camera, org_id):
         camera.last_activity_at = datetime.utcnow()
         CameraLogService.log(
             camera, 'recognition_result', 'warning',
+            'Person detected without a clear face' if person_only else
             'Spoof attempt: face shown on a photo or screen' if spoof else 'Unknown person: unauthorized-entry alert',
             {'floor_log_id': log.id, 'alert_id': alert.id if alert else None,
              'alert_created': alert_created, 'reason': log.reason}, source='backend',

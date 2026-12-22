@@ -125,7 +125,7 @@ const OrganizationHelp = ({ open, onClose, activeTab, tabs, navMeta, onNavigate,
           <section>
             <h3 className="ah-field-label">Getting started</h3>
             <ol className="space-y-1.5">
-              {QUICK_START.filter((step) => step.action || tabIds.has(step.tab)).map((step, i) => (
+              {QUICK_START.filter((step) => step.action === 'edit' ? !!onEdit : tabIds.has(step.tab)).map((step, i) => (
                 <li key={step.label}>
                   <button type="button"
                     onClick={() => (step.action === 'edit' ? (onClose(), onEdit()) : go(step.tab))}
@@ -187,7 +187,7 @@ OrganizationHelp.propTypes = {
   tabs: PropTypes.array.isRequired,
   navMeta: PropTypes.object.isRequired,
   onNavigate: PropTypes.func.isRequired,
-  onEdit: PropTypes.func.isRequired,
+  onEdit: PropTypes.func,
 };
 
 export default OrganizationHelp;

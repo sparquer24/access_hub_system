@@ -1,6 +1,7 @@
 import os
+import time
 import cv2  # type: ignore
-from config import ANNOTATED_MAX_FILES  # type: ignore
+from config import ANNOTATED_MAX_FILES, ANNOTATED_JPEG_QUALITY, ANNOTATED_MAX_AGE_DAYS  # type: ignore
 from core.utils.image_utils import draw_annotations  # type: ignore
 from utils.logger import setup_logger  # type: ignore
 
@@ -58,7 +59,7 @@ class ImagePublisher:
     def _save_image_locally(self, image, image_id):
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         save_path = os.path.join(OUTPUT_DIR, f"{image_id}.jpg")
-        cv2.imwrite(save_path, image)
+        cv2.imwrite(save_path, image, [cv2.IMWRITE_JPEG_QUALITY, ANNOTATED_JPEG_QUALITY])
         self._saves += 1
         if self._saves % PRUNE_EVERY == 0:
             self._prune()
@@ -69,12 +70,14 @@ class ImagePublisher:
             files = [
                 os.path.join(OUTPUT_DIR, f) for f in os.listdir(OUTPUT_DIR) if f.endswith(".jpg")
             ]
-            excess = len(files) - ANNOTATED_MAX_FILES
-            if excess <= 0:
-                return
             files.sort(key=os.path.getmtime)
-            for path in files[:excess]:
+            doomed = files[:max(0, len(files) - ANNOTATED_MAX_FILES)]
+            if ANNOTATED_MAX_AGE_DAYS > 0:
+                cutoff = time.time() - ANNOTATED_MAX_AGE_DAYS * 86400
+                doomed += [p for p in files[len(doomed):] if os.path.getmtime(p) < cutoff]
+            for path in doomed:
                 os.remove(path)
-            logger.info(f"[ImagePublisher] Pruned {excess} old snapshot(s)")
+            if doomed:
+                logger.info(f"[ImagePublisher] Pruned {len(doomed)} old snapshot(s)")
         except OSError as e:
             logger.warning(f"[ImagePublisher] Snapshot pruning failed: {e}")

@@ -24,6 +24,8 @@ pydantic-settings
 
 # Security
 pyjwt>=2.8.0
+cryptography>=42
+pypdfium2>=5.15.2
 
 # Cache
 redis>=5.0.3

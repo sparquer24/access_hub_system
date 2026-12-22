@@ -62,8 +62,10 @@ class OrganizationSchema(Schema, TimestampMixin):
         rows, so take the Organization out of the row; when no organization can
         be found, say nothing rather than guess.
         """
-        from ..utils.modules import modules_from_features
+        from ..utils.modules import modules_from_features, org_modules
         if isinstance(obj, dict):
+            if obj.get('is_active') is False:
+                return org_modules(None)
             return modules_from_features(obj.get('enabled_features')) if 'enabled_features' in obj else None
         org = obj if hasattr(obj, 'enabled_features') else None
         if org is None:
@@ -72,7 +74,7 @@ class OrganizationSchema(Schema, TimestampMixin):
                 org = first if hasattr(first, 'enabled_features') else None
             except (TypeError, IndexError, KeyError):
                 org = None
-        return modules_from_features(org.enabled_features) if org is not None else None
+        return org_modules(org) if org is not None else None
 
 
 class OrganizationCreateSchema(Schema):

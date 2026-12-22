@@ -97,11 +97,13 @@ elif _ACCESS_HUB_URL and _CAMERA_NAME and (is_valid_org or _ORGANIZATION_CODE):
         logger.error(f"Camera '{_CAMERA_NAME}' could not be resolved; exiting so Docker retries")
         sys.exit(1)
 
+HIGH_MOUNT = bool(_cam and (_cam.get('source_config') or {}).get('high_mount') is True)
 if _cam:
     # Registered camera: identity, organization, direction and rate come from the cameras table.
     CAMERA_ID       = _cam['id']
     # A low-resolution substream (cameras.source_config.substream_url) is much cheaper to decode
-    RTSP_STREAM     = (_cam.get('source_config') or {}).get('substream_url') or _cam['source_url']
+    substream = (_cam.get('source_config') or {}).get('substream_url')
+    RTSP_STREAM = _cam['source_url'] if HIGH_MOUNT else (substream or _cam['source_url'])
     ORGANIZATION_ID = _cam['organization_id']
     PROJECT         = 'VMS' if _cam.get('management_type') == 'VISITORS' else 'AMS'
     DIRECTION       = _cam['camera_type'] if _cam.get('camera_type') in ('CHECK_IN', 'CHECK_OUT') else 'NONE'
@@ -144,6 +146,14 @@ FRAME_HEADERS = {
     # Read by the recognizer: 0 = detect faces only, never match them or record events
     "recognition":     1 if RECOGNITION_ENABLED else 0,
 }
+if HIGH_MOUNT:
+    FRAME_HEADERS['high_mount'] = 1
+if _cam:
+    source = _cam.get('source_config') or {}
+    if source.get('person_evidence', _cam.get('visitor_tracking_enabled')) is True:
+        FRAME_HEADERS['person_evidence'] = 1
+    if source.get('crowd_mode') is True:
+        FRAME_HEADERS['crowd_mode'] = 1
 logger.info(f"Frame headers: {FRAME_HEADERS}, target fps: {TARGET_FPS}, detection: {DETECTION_ENABLED}")
 
 # Local webcam: the host pushes it to the mediamtx relay (see webcam.bat),

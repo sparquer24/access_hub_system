@@ -4,17 +4,18 @@
  * fields to ask for, the pass design (banner, entry instructions, support
  * contacts) and whether the event is listed publicly.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, message } from 'antd';
 import {
-  AlertCircle, ArrowLeft, Building2, CalendarDays, Eye, EyeOff, FileText, ImagePlus, Layers, Plus, Settings2, Ticket,
-  Trash2, User, Users,
+  AlertCircle, ArrowLeft, Building2, CalendarDays, Eye, EyeOff, FileText, ImagePlus, IndianRupee, Layers, Plus, Settings2,
+  Ticket, Trash2, User, Users,
 } from 'lucide-react';
 import { eventsService, apiFieldErrors, apiMessage, assetUrl } from '../../services/eventsService';
 import { getTimezoneOptionsWith, getBrowserTimezone } from '../../utils/timezones';
-import { FORM_FIELDS, KIND } from './eventUtils';
+import { fmtMoney, FORM_FIELDS, KIND, quote } from './eventUtils';
 import { defaultCategory, PASS_CATEGORIES, readImageFile } from './passDesign';
 import PassPreviewModal from './PassPreviewModal';
+import EventPaymentsDrawer from './EventPaymentsDrawer';
 
 const KIND_ICON = { INDIVIDUAL: User, GROUP: Users, COMPANY: Building2 };
 
@@ -39,6 +40,7 @@ const newType = (kind = 'INDIVIDUAL') => ({
   description: '',
   pass_category: defaultCategory(kind),
   access_text: '',
+  price: '',
 });
 
 const EMPTY_PASS_SETTINGS = { entry_instructions: '', support_email: '', support_phone: '', support_website: '' };
@@ -52,16 +54,19 @@ const DEFAULT_FIELDS = {
   id_number: { enabled: false, required: false },
 };
 
-const Section = ({ icon: Icon, title, hint, children }) => (
+const Section = ({ icon: Icon, title, hint, action, children }) => (
   <section className="ah-card">
-    <header className="flex items-start gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4 lg:px-6">
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
-        <Icon className="h-[1.2857rem] w-[1.2857rem]" aria-hidden="true" />
-      </span>
-      <div className="min-w-0">
-        <h3 className="font-semibold text-fg">{title}</h3>
-        {hint && <p className="text-sm text-fg-muted">{hint}</p>}
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4 lg:px-6">
+      <div className="flex min-w-0 items-start gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+          <Icon className="h-[1.2857rem] w-[1.2857rem]" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="font-semibold text-fg">{title}</h3>
+          {hint && <p className="text-sm text-fg-muted">{hint}</p>}
+        </div>
       </div>
+      {action}
     </header>
     <div className="px-4 py-4 sm:px-5 sm:py-5 lg:px-6">{children}</div>
   </section>
@@ -91,6 +96,10 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
   const [bannerChanged, setBannerChanged] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewCategory, setPreviewCategory] = useState('');
+  const [payments, setPayments] = useState(null); // the organisation's UPI / GST settings
+  const [paymentsOpen, setPaymentsOpen] = useState(false);
+  const createdIdRef = useRef(null);
+  const regTypesRef = useRef(null);
   const [form, setForm] = useState({
     title: '',
     category_id: '',
@@ -118,6 +127,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
 
   useEffect(() => {
     loadCategories();
+    eventsService.paymentSettings(orgId).then((res) => setPayments(res.data)).catch(() => {});
     if (!isEdit) return;
     (async () => {
       try {
@@ -140,6 +150,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
           registration_types: e.registration_types.map((t) => ({
             ...t, key: t.id, capacity: t.capacity ?? '', description: t.description || '',
             pass_category: t.pass_category || defaultCategory(t.kind), access_text: (t.access_areas || []).join(', '),
+            price: Number(t.price) > 0 ? String(t.price) : '',
           })),
         });
         setBanner(e.banner_url ? assetUrl(e.banner_url) : null);
@@ -156,8 +167,13 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
     setForm((f) => ({ ...f, [key]: value }));
     if (errors[key]) setErrors((e) => ({ ...e, [key]: undefined }));
   };
-  const setType = (index, key, value) =>
+  const setType = (index, key, value) => {
     setForm((f) => ({ ...f, registration_types: f.registration_types.map((t, i) => (i === index ? { ...t, [key]: value } : t)) }));
+    const fieldKey = `registration_types.${index}.${key}`;
+    if (errors[fieldKey] || errors.registration_types) {
+      setErrors((e) => ({ ...e, [fieldKey]: undefined, registration_types: undefined }));
+    }
+  };
   const setKind = (index, kind) => {
     const fresh = newType(kind);
     setForm((f) => ({
@@ -171,6 +187,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
         max_participants_per_registration: fresh.max_participants_per_registration,
       } : t)),
     }));
+    if (errors.registration_types) setErrors((e) => ({ ...e, registration_types: undefined }));
   };
   const setField = (key, patch) =>
     setForm((f) => {
@@ -204,6 +221,7 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
       ...t,
       access_areas: (accessText || '').split(',').map((a) => a.trim()).filter(Boolean),
       capacity: t.capacity === '' || t.capacity === null ? null : Number(t.capacity),
+      price: t.price === '' || t.price === null || t.price === undefined ? 0 : t.price,
       min_participants: Number(t.min_participants) || 1,
       max_participants_per_registration: Number(t.max_participants_per_registration) || 1,
     })),
@@ -213,9 +231,11 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
     setSaving(true);
     setErrors({});
     try {
-      let saved = isEdit
-        ? (await eventsService.update(orgId, eventId, payload())).data
+      const targetId = eventId || createdIdRef.current;
+      let saved = targetId
+        ? (await eventsService.update(orgId, targetId, payload())).data
         : (await eventsService.create(orgId, payload())).data;
+      createdIdRef.current = saved.id;
       if (publish) saved = (await eventsService.setStatus(orgId, saved.id, 'publish')).data;
       setBannerChanged(false);
       message.success(publish ? 'Event published' : 'Event saved');
@@ -223,7 +243,15 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
     } catch (err) {
       const fieldErrors = apiFieldErrors(err);
       setErrors(fieldErrors);
-      message.error(Object.keys(fieldErrors).length ? 'Please fix the highlighted fields' : apiMessage(err, 'Could not save the event'));
+      const keys = Object.keys(fieldErrors);
+      if (fieldErrors.registration_types) {
+        regTypesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (keys.length === 1 && fieldErrors.registration_types) {
+        message.error(fieldErrors.registration_types, 6);
+      } else {
+        message.error(keys.length ? 'Please fix the highlighted fields' : apiMessage(err, 'Could not save the event'));
+      }
     } finally {
       setSaving(false);
     }
@@ -254,6 +282,9 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
   }
 
   const typeErr = (i, key) => errors[`registration_types.${i}.${key}`];
+  const gstRate = payments?.gst_rate ?? 18;
+  const hasPaidTypes = form.registration_types.some((t) => Number(t.price) > 0);
+  const hasActivePaidTypes = form.registration_types.some((t) => t.is_active && Number(t.price) > 0);
   const removedErrors = Object.entries(errors).filter(([k, v]) => k.startsWith('registration_types.removed') && v);
 
   return (
@@ -329,7 +360,15 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
         </div>
       </Section>
 
-      <Section icon={Layers} title="Registration types" hint="Each type has its own places. Groups and companies use one place per person.">
+      <Section icon={Layers} title="Registration types" hint="Each type has its own places. Groups and companies use one place per person."
+        action={(
+          <button type="button" onClick={() => setPaymentsOpen(true)} className="ah-btn ah-btn-sm ah-btn-secondary shrink-0">
+            <IndianRupee className="h-4 w-4" aria-hidden="true" />
+            {payments?.ready
+              ? (payments?.payment_provider === 'RAZORPAY' ? 'Payment settings' : 'UPI settings')
+              : 'Set up payments'}
+          </button>
+        )}>
         <div className="space-y-4">
           {form.registration_types.map((t, i) => {
             const locked = t.has_registrations;
@@ -401,6 +440,32 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
 
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
                   <div>
+                    <label className="ah-label" htmlFor={`t${i}-price`}>
+                      Price per person <span className="text-xs font-normal text-fg-subtle">before GST</span>
+                    </label>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true">₹</span>
+                      <input id={`t${i}-price`} type="number" min="0" step="0.01" inputMode="decimal" className="ah-input pl-7" value={t.price}
+                        placeholder="0 = free" onChange={(e) => setType(i, 'price', e.target.value)}
+                        aria-invalid={typeErr(i, 'price') ? 'true' : 'false'} />
+                    </div>
+                    <Err text={typeErr(i, 'price')} />
+                  </div>
+                  <p className="text-sm text-fg-muted md:self-center md:pt-5">
+                    {Number(t.price) > 0
+                      ? (
+                        payments?.payment_provider === 'RAZORPAY'
+                          ? <>Attendees pay <strong className="text-fg">{fmtMoney(quote(t.price, 1, gstRate).total)}</strong> per person
+                            {gstRate > 0 ? ` (incl. ${gstRate}% GST)` : ''} online via Razorpay and receive their QR pass automatically.</>
+                          : <>Attendees pay <strong className="text-fg">{fmtMoney(quote(t.price, 1, gstRate).total)}</strong> per person
+                            {gstRate > 0 ? ` (incl. ${gstRate}% GST)` : ''} by UPI, and get their QR pass once you confirm the payment.</>
+                      )
+                      : 'Free: no payment step.'}
+                  </p>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+                  <div>
                     <label className="ah-label" htmlFor={`t${i}-cat`}>Pass category</label>
                     <select id={`t${i}-cat`} className="ah-input" value={t.pass_category} onChange={(e) => setType(i, 'pass_category', e.target.value)}
                       aria-invalid={typeErr(i, 'pass_category') ? 'true' : 'false'}>
@@ -435,8 +500,45 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
               </div>
             );
           })}
-          {removedErrors.map(([k, v]) => <Err key={k} text={v} />)}
-          <Err text={errors.registration_types} />
+          <div ref={regTypesRef} className="space-y-3">
+            {removedErrors.map(([k, v]) => <Err key={k} text={v} />)}
+            <Err text={errors.registration_types} />
+            {hasActivePaidTypes && payments && !payments.ready && (
+              <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+                <p className="flex items-start gap-2">
+                  <IndianRupee className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <span>Paid types need payment settings (UPI ID or Razorpay) configured before saving or publishing.</span>
+                </p>
+                <button type="button" onClick={() => setPaymentsOpen(true)} className="ah-btn ah-btn-sm ah-btn-secondary shrink-0 self-start sm:self-auto">
+                  <IndianRupee className="h-4 w-4" aria-hidden="true" /> Set up payments
+                </button>
+              </div>
+            )}
+            {hasPaidTypes && payments?.ready && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted px-3.5 py-2 text-sm text-fg-muted">
+                <span className="flex items-center gap-2">
+                  <IndianRupee className="h-4 w-4 shrink-0 text-brand-600" aria-hidden="true" />
+                  <span>
+                    {payments.payment_provider === 'RAZORPAY' ? (
+                      <>
+                        Online payments enabled via <strong className="text-fg">Razorpay</strong> (automatic confirmation)
+                        {payments.gst_rate > 0 ? ` · ${payments.gst_rate}% GST` : ' · No GST'}
+                      </>
+                    ) : (
+                      <>
+                        UPI payments go to <strong className="text-fg">{payments.payee_name}</strong>{' '}
+                        (<span className="font-mono text-fg">{payments.upi_id}</span>)
+                        {payments.gst_rate > 0 ? ` · ${payments.gst_rate}% GST` : ' · No GST'}
+                      </>
+                    )}
+                  </span>
+                </span>
+                <button type="button" onClick={() => setPaymentsOpen(true)} className="text-xs font-semibold text-brand-700 hover:underline">
+                  Change
+                </button>
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
             {Object.entries(KIND).map(([kind, meta]) => (
               <button key={kind} type="button" className="ah-btn ah-btn-md ah-btn-secondary"
@@ -556,6 +658,16 @@ const EventEditor = ({ orgId, organization, eventId, onSaved, onCancel }) => {
           note="Sample details · its QR is not valid"
           load={(format) => eventsService.passPreviewPdf(orgId, eventId, { format, category: previewCategory || undefined })} />
       )}
+
+      <EventPaymentsDrawer
+        orgId={orgId}
+        open={paymentsOpen}
+        onClose={() => setPaymentsOpen(false)}
+        onSaved={(updated) => {
+          setPayments(updated);
+          if (updated?.ready) setErrors((e) => ({ ...e, registration_types: undefined }));
+        }}
+      />
 
       <Modal title="Event types" open={catModal} onCancel={() => setCatModal(false)} footer={null}>
         <p className="mb-3 text-sm text-fg-muted">Used to label your events, e.g. Conference or Workshop.</p>

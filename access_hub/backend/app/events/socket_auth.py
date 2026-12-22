@@ -6,6 +6,7 @@ that joins a room checks it here first.
 from flask_jwt_extended import decode_token
 
 from ..models import User
+from ..utils.modules import active_org_id
 
 
 def user_from_token(token):
@@ -30,6 +31,8 @@ def is_super_admin(user):
 
 def assert_socket_org_access(user, organization_id):
     """Super admins may follow any organization; everyone else only their own."""
+    if not active_org_id(organization_id):
+        raise PermissionError('Organization is inactive')
     if is_super_admin(user):
         return
     if not user.organization_id or str(user.organization_id) != str(organization_id):

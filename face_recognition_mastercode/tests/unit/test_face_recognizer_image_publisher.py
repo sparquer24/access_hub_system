@@ -116,6 +116,34 @@ class TestSaveAndPrune:
             pub._save_image_locally(IMAGE, IMAGE_ID)
         assert cv2.imwrite.call_args[0][0] == os.path.join(str(tmp_path), f"{IMAGE_ID}.jpg")
 
+    def test_saves_at_the_configured_jpeg_quality(self, publisher, tmp_path):
+        pub, _ = publisher
+        with patch.object(ip, "OUTPUT_DIR", str(tmp_path)), patch.object(ip, "cv2") as cv2, \
+             patch.object(ip, "ANNOTATED_JPEG_QUALITY", 80):
+            pub._save_image_locally(IMAGE, IMAGE_ID)
+        assert cv2.imwrite.call_args[0][2] == [cv2.IMWRITE_JPEG_QUALITY, 80]
+
+    def test_prunes_files_older_than_the_age_limit(self, publisher, tmp_path):
+        pub, _ = publisher
+        now = 1_000_000_000
+        for name, age_days in (("old.jpg", 10), ("recent.jpg", 1)):
+            f = tmp_path / name
+            f.write_bytes(b"x")
+            os.utime(f, (now - age_days * 86400, now - age_days * 86400))
+        with patch.object(ip, "OUTPUT_DIR", str(tmp_path)), patch.object(ip, "ANNOTATED_MAX_AGE_DAYS", 7), \
+             patch.object(ip.time, "time", return_value=now):
+            pub._prune()
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["recent.jpg"]
+
+    def test_age_limit_off_keeps_old_files(self, publisher, tmp_path):
+        pub, _ = publisher
+        f = tmp_path / "old.jpg"
+        f.write_bytes(b"x")
+        os.utime(f, (1000, 1000))
+        with patch.object(ip, "OUTPUT_DIR", str(tmp_path)), patch.object(ip, "ANNOTATED_MAX_AGE_DAYS", 0):
+            pub._prune()
+        assert [p.name for p in tmp_path.iterdir()] == ["old.jpg"]
+
     def test_prunes_oldest_beyond_limit(self, publisher, tmp_path):
         pub, _ = publisher
         for n in range(8):

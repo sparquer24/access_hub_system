@@ -1,11 +1,14 @@
 import os
-from dotenv import load_dotenv
+import sys
+
 from sqlalchemy import create_engine, text
 
-load_dotenv('.env')
-url = os.getenv('DATABASE_URL')
-print('Using DATABASE_URL=', url)
-engine = create_engine(url, connect_args={"options": "-csearch_path=main"})
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+from app.config import settings  # reads the project's one .env  # noqa: E402
+
+url = settings.db_url
+print('Using database', url.rsplit('@', 1)[-1])  # no password in the output
+engine = create_engine(url, connect_args={"options": "-csearch_path=public"})
 with engine.connect() as conn:
     print('\n-- alembic_version table --')
     try:
@@ -26,8 +29,8 @@ with engine.connect() as conn:
     except Exception:
         pass
 
-    print('\n-- Listing main tables (first 50) --')
-    rows = conn.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='main' ORDER BY tablename LIMIT 50")).fetchall()
+    print('\n-- Listing public tables (first 50) --')
+    rows = conn.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename LIMIT 50")).fetchall()
     for r in rows:
         print(r[0])
 

@@ -1,7 +1,8 @@
 import json
 import time
 import cv2  # type: ignore
-from config import LIVE_VIEW_ENABLED, LIVE_VIEW_REDIS_URL, LIVE_VIEW_FRAME_TTL  # type: ignore
+from config import (LIVE_VIEW_ENABLED, LIVE_VIEW_REDIS_URL, LIVE_VIEW_FRAME_TTL,  # type: ignore
+                    LIVE_VIEW_MAX_WIDTH, LIVE_VIEW_JPEG_QUALITY)
 from core.recent_bodies import estimate_body_box  # type: ignore
 from utils.logger import setup_logger  # type: ignore
 
@@ -43,7 +44,7 @@ def build_faces(bboxes, results, image_shape=None, extra_faces=None):
         person_type, person_id = _identity(result)
         if person_id:
             status = "known"
-        elif result.get("status") in ("spoof", "verifying"):
+        elif result.get("status") in ("spoof", "verifying", "unverified"):
             status = result["status"]  # face on a photo/screen | still being identified
         elif result.get("pending"):
             status = "verifying"  # tracked, face not yet clear enough to judge
@@ -59,7 +60,9 @@ def build_faces(bboxes, results, image_shape=None, extra_faces=None):
         }
         if result.get("track_id") is not None:
             item["track_id"] = result["track_id"]
-        if image_shape is not None:
+        if result.get("body_box") is not None:
+            item["body_box"] = [int(v) for v in result["body_box"]]
+        elif image_shape is not None:
             body_box = estimate_body_box(image_shape, bbox)
             if body_box is not None:
                 item["body_box"] = [int(v) for v in body_box]
@@ -67,6 +70,15 @@ def build_faces(bboxes, results, image_shape=None, extra_faces=None):
     if extra_faces:
         faces.extend(extra_faces)
     return faces
+
+
+def _scaled(face, scale):
+    """A face entry with its pixel boxes multiplied by `scale` (the frame was resized)."""
+    out = dict(face)
+    for key in ("box", "body_box"):
+        if out.get(key):
+            out[key] = [int(round(v * scale)) for v in out[key]]
+    return out
 
 
 class LiveViewPublisher:
@@ -121,14 +133,25 @@ class LiveViewPublisher:
         try:
             if not self._is_watched(camera_id, now):
                 return
-            if encoding == "jpeg":
+            height, width = image.shape[:2]
+            faces = build_faces(bboxes, results, image_shape=image.shape, extra_faces=meta.get("_live_body_results"))
+            if LIVE_VIEW_MAX_WIDTH and width > LIVE_VIEW_MAX_WIDTH:
+                # Shrink for the browser; the boxes move with the picture
+                scale = LIVE_VIEW_MAX_WIDTH / width
+                width, height = LIVE_VIEW_MAX_WIDTH, max(1, round(height * scale))
+                small = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, LIVE_VIEW_JPEG_QUALITY])
+                if not ok:
+                    return
+                jpeg = buf.tobytes()
+                faces = [_scaled(face, scale) for face in faces]
+            elif encoding == "jpeg":
                 jpeg = body
             else:
                 ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if not ok:
                     return
                 jpeg = buf.tobytes()
-            height, width = image.shape[:2]
             capture_ts = float(meta["timestamp"])
             frame_meta = {
                 "ts": capture_ts,
@@ -136,7 +159,7 @@ class LiveViewPublisher:
                 "age_seconds": round(max(0.0, time.time() - capture_ts), 2),
                 "width": int(width),
                 "height": int(height),
-                "faces": build_faces(bboxes, results, image_shape=image.shape, extra_faces=meta.get("_live_body_results")),
+                "faces": faces,
             }
             # One transaction, so the backend never pairs a frame with another frame's faces
             pipe = self.redis.pipeline(transaction=True)

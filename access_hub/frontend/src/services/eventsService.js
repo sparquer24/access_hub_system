@@ -29,10 +29,16 @@ export const eventsService = {
     api.put(`${ev(orgId, eventId)}/registrations/${regId}`, payload).then(data),
   registrationAction: (orgId, eventId, regId, action, payload = {}) =>
     api.post(`${ev(orgId, eventId)}/registrations/${regId}/${action}`, payload).then(data),
+  /** Backup: ask Razorpay now about every open online payment of the event. */
+  syncEventPayments: (orgId, eventId) => api.post(`${ev(orgId, eventId)}/payments/sync`).then(data),
 
   summary: (orgId, eventId) => api.get(`${ev(orgId, eventId)}/summary`).then(data),
   exportFile: (orgId, eventId, level) =>
     api.get(`${ev(orgId, eventId)}/export`, { params: { level }, responseType: 'blob' }),
+
+  // UPI payments: the organisation's UPI ID and GST
+  paymentSettings: (orgId) => api.get(`${org(orgId)}/event-payment-settings`).then(data),
+  updatePaymentSettings: (orgId, payload) => api.put(`${org(orgId)}/event-payment-settings`, payload).then(data),
 
   // Pass design: the organisation's branding, and pass PDFs (responses are blobs)
   branding: (orgId) => api.get(`${org(orgId)}/event-branding`).then(data),
@@ -57,6 +63,16 @@ export const publicEventsService = {
   register: (slug, payload) => api.post(`/api/v2/public/events/${encodeURIComponent(slug)}/registrations`, payload).then(data),
   pass: (token) => api.get(`/api/v2/public/event-passes/${encodeURIComponent(token)}`).then(data),
   cancelPass: (token) => api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/cancel`).then(data),
+  /** The attendee paid by UPI: send the 12-digit UPI reference (UTR) for the organiser to check. */
+  submitPayment: (token, reference) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/payment`, { reference }).then(data),
+  /** Razorpay gateway checkout order, signature verification, and status sync. */
+  createGatewayOrder: (token) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/order`).then(data),
+  verifyGatewayPayment: (token, body) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/verify`, body).then(data),
+  syncGatewayPayment: (token) =>
+    api.post(`/api/v2/public/event-passes/${encodeURIComponent(token)}/gateway/sync`).then(data),
   passPdf: (token, params = {}) =>
     api.get(`/api/v2/public/event-passes/${encodeURIComponent(token)}/pdf`, { params, responseType: 'blob' }),
 };

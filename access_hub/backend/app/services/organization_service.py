@@ -7,6 +7,8 @@ from ..extensions import db
 from ..models import Organization, Employee, Camera, Location, Department
 from ..utils.exceptions import NotFoundError, ConflictError
 from datetime import datetime
+from .task_service import stop_organization_tasks
+from .camera_runtime_service import CameraRuntimeService
 
 
 class OrganizationService:
@@ -138,8 +140,12 @@ class OrganizationService:
             setattr(organization, key, value)
         
         organization.updated_at = datetime.utcnow()
+        if data.get('is_active') is False:
+            stop_organization_tasks(org_id)
         if commit:
             db.session.commit()
+            if 'is_active' in data:
+                CameraRuntimeService.publish_config(organization.cameras)
         else:
             db.session.flush()
         
@@ -154,7 +160,9 @@ class OrganizationService:
             # Soft delete
             organization.deleted_at = datetime.utcnow()
             organization.is_active = False
+            stop_organization_tasks(org_id)
             db.session.commit()
+            CameraRuntimeService.publish_config(organization.cameras)
         else:
             # Hard delete (cascade will handle related records)
             db.session.delete(organization)

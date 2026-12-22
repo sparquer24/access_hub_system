@@ -13,14 +13,16 @@ from sqlalchemy import func, or_
 
 from ..extensions import db
 from ..models.event import (
-    ACTIVE_STATUSES, CANCELLED, COMPANY, CONFIRMED, EVENT_CANCELLED, GROUP, INDIVIDUAL, PENDING,
-    PUBLISHED, REJECTED, EventCheckin, EventParticipant, EventRegistration, EventRegistrationType,
+    ACTIVE_STATUSES, CANCELLED, COMPANY, CONFIRMED, EVENT_CANCELLED, GROUP, INDIVIDUAL, PAY_DUE, PAY_NONE, PAY_PAID,
+    PAY_SUBMITTED, PAY_WAIVED, PAYMENT_OPEN, PENDING, PUBLISHED, REJECTED, EventCheckin, EventParticipant,
+    EventRegistration, EventRegistrationType,
 )
 from ..utils.event_helpers import (
     EMAIL_RE, PHONE_CHARS_RE, fmt_local, fmt_utc, hash_token, new_access_token, new_registration_number,
     normalize_email, normalize_phone, qr_payload, to_local, utc_now,
 )
 from ..utils.exceptions import APIException, NotFoundError, ValidationError
+from . import event_payment_service as pay_svc
 from .event_service import merged_form_fields, registration_window
 
 SOURCE_PUBLIC = 'PUBLIC'
@@ -275,10 +277,13 @@ def create_registration(event, payload, source, user_id=None, allow_over_capacit
     elif event.end_at <= utc_now():
         raise APIException('This event has ended.', 409)
 
+    pay_svc.expire_unpaid(event.id)  # unpaid places that ran out of time are free again
     rtype = _lock_type(event, payload.get('registration_type_id'))
     if not rtype.is_active:
         raise _invalid({'registration_type_id': 'This registration type is closed'})
     contact, people = validate_payload(event, rtype, payload)
+    # Paid types: amounts, and whether payment is already settled (organiser: paid offline / free)
+    payment, settled = pay_svc.prepare(event, rtype, len(people), source, payload, user_id)
 
     duplicates = find_duplicates(event.id, people)
     if duplicates and source == SOURCE_ORGANIZER and not confirm_duplicates:
@@ -292,7 +297,12 @@ def create_registration(event, payload, source, user_id=None, allow_over_capacit
 
     token, token_hash = new_access_token()
     now = utc_now()
-    confirmed = source == SOURCE_ORGANIZER or not rtype.requires_approval
+    # Organiser-added: confirmed unless the attendee still has to pay by UPI.
+    # Public: a paid type waits for the payment, a free one for approval if the type needs it.
+    if source == SOURCE_ORGANIZER:
+        confirmed = settled
+    else:
+        confirmed = settled and payment['payment_status'] == PAY_NONE and not rtype.requires_approval
     registration = EventRegistration(
         event_id=event.id,
         registration_type_id=rtype.id,
@@ -306,6 +316,7 @@ def create_registration(event, payload, source, user_id=None, allow_over_capacit
         approved_by=user_id if confirmed and source == SOURCE_ORGANIZER else None,
         approved_at=now if confirmed else None,
         **contact,
+        **payment,
     )
     db.session.add(registration)
     _set_participants(registration, people)
@@ -330,9 +341,16 @@ def update_registration(event, registration, payload, user_id=None, allow_over_c
             'Some of these people may already be registered.', 409,
             payload={'error_code': 'DUPLICATE_WARNING', 'duplicates': duplicates},
         )
+    if len(people) != registration.participant_count and registration.payment_status in (PAY_SUBMITTED, PAY_PAID):
+        db.session.rollback()
+        raise _invalid({'participants': 'The number of people can’t change after payment. '
+                                        'Cancel this registration and add a new one instead.'})
     over = False
     if len(people) > registration.participant_count:
         over = _check_capacity(rtype, len(people), allow_over_capacity, exclude_registration_id=registration.id)
+    if registration.payment_status in (PAY_DUE, PAY_WAIVED) and len(people) != registration.participant_count:
+        # Same per-person price and GST rate as when they registered
+        pay_svc.set_amounts(registration, pay_svc.unit_price(registration), len(people), registration.tax_rate_bp)
 
     for field, value in contact.items():
         setattr(registration, field, value)
@@ -350,6 +368,8 @@ def update_registration(event, registration, payload, user_id=None, allow_over_c
 def approve(registration, user_id):
     if registration.status != PENDING:
         raise APIException('Only pending registrations can be approved.', 409)
+    if registration.payment_status in PAYMENT_OPEN:
+        raise APIException('This registration hasn’t been paid for yet. Confirm the payment instead.', 409)
     registration.status = CONFIRMED
     registration.approved_by = user_id
     registration.approved_at = utc_now()
@@ -365,6 +385,7 @@ def reject(registration, user_id, reason=None):
     registration.approved_by = user_id
     registration.approved_at = utc_now()
     db.session.commit()
+    pay_svc.gateway_registration_closed(registration)  # its payment QR stops taking money
     return registration
 
 
@@ -376,6 +397,7 @@ def cancel(registration, user_id=None, reason=None):
     registration.cancelled_by = user_id
     registration.cancel_reason = (reason or '').strip()[:1000] or None
     db.session.commit()
+    pay_svc.gateway_registration_closed(registration)  # its payment QR stops taking money
     return registration
 
 
@@ -405,6 +427,8 @@ def attendee_can_cancel(registration):
     event = registration.event
     if registration.status not in ACTIVE_STATUSES or event.status == EVENT_CANCELLED:
         return False
+    if registration.payment_status in (PAY_SUBMITTED, PAY_PAID):
+        return False  # money has moved: refunds go through the organiser
     if not event.allow_attendee_cancellation or utc_now() >= event.start_at:
         return False
     return not EventCheckin.query.filter_by(registration_id=registration.id).first()
@@ -412,8 +436,14 @@ def attendee_can_cancel(registration):
 
 def attendee_cancel(registration):
     if not attendee_can_cancel(registration):
+        if registration.payment_status in (PAY_SUBMITTED, PAY_PAID):
+            raise APIException('A paid registration can’t be cancelled online. Please contact the organiser.', 409)
         raise APIException('This registration can no longer be cancelled online. Please contact the organiser.', 409)
     return cancel(registration, user_id=None, reason='Cancelled by attendee')
+
+
+def awaiting_payment(registration):
+    return registration.status == PENDING and registration.payment_status in PAYMENT_OPEN
 
 
 def qr_for(registration):
@@ -432,16 +462,21 @@ def pass_to_dict(registration):
     rtype = registration.registration_type
     category = resolve_category(rtype)
     local_start, local_end = to_local(event.start_at, tz), to_local(event.end_at, tz)
+    awaiting_pay = awaiting_payment(registration)
     # Same entry instructions as the PDF, from the same rules
     instructions = build_instructions(
         PassView(event_title=event.title, registration_number=registration.registration_number,
-                 status=registration.status, participant_count=registration.participant_count or 1),
+                 status=registration.status, participant_count=registration.participant_count or 1,
+                 payment_pending=awaiting_pay),
         branding_svc.pass_settings_to_dict(event)['entry_instructions'],
         bool(local_start and local_end and local_start.date() != local_end.date()),
     )
     return {
         'registration_number': registration.registration_number,
         'status': registration.status,
+        'awaiting_payment': awaiting_pay,
+        'awaiting_approval': registration.status == PENDING and not awaiting_pay,
+        'requires_approval': bool(rtype.requires_approval),
         'qr': qr_for(registration),
         'can_cancel': attendee_can_cancel(registration),
         'registration_type': rtype.name,
@@ -459,6 +494,10 @@ def pass_to_dict(registration):
         'attendee_detail': (person_detail(registration.participants[0])
                             if registration.participant_count == 1 and registration.participants else None),
         'rejected_reason': registration.rejected_reason if registration.status == REJECTED else None,
+        'cancel_reason': registration.cancel_reason if registration.status == CANCELLED else None,
+        'payment': pay_svc.payment_to_dict(registration),
+        # The PDF has no QR until the payment is confirmed, so it isn't offered before
+        'pdf_available': not awaiting_pay,
         'created_at': fmt_utc(registration.created_at),
         'event': {
             'title': event.title,
@@ -506,6 +545,9 @@ def registration_summary(registration, checked_in=0):
         'registration_source': registration.registration_source,
         'over_capacity': registration.over_capacity,
         'possible_duplicate': registration.possible_duplicate,
+        'payment_status': registration.payment_status or PAY_NONE,
+        'amount_total': pay_svc.rupees((registration.fee_amount or 0) + (registration.tax_amount or 0)),
+        'payment_reference': registration.payment_reference,
         'created_at': fmt_utc(registration.created_at),
     }
 
@@ -544,6 +586,7 @@ def registration_detail(registration):
         'cancel_reason': registration.cancel_reason,
         'cancelled_at': fmt_utc(registration.cancelled_at),
         'approved_at': fmt_utc(registration.approved_at),
+        'payment': pay_svc.payment_to_dict(registration, admin=True),
         'duplicates': find_duplicates(
             event.id,
             [{'email_normalized': p.email_normalized, 'phone_normalized': p.phone_normalized} for p in registration.participants],
@@ -553,7 +596,16 @@ def registration_detail(registration):
     return data
 
 
-def list_registrations(event, status=None, type_id=None, search=None, duplicate=False, checkin=None, page=1, per_page=25):
+PAYMENT_FILTERS = {
+    'to_verify': (PAY_SUBMITTED,),
+    'due': (PAY_DUE,),
+    'paid': (PAY_PAID,),
+    'waived': (PAY_WAIVED,),
+}
+
+
+def list_registrations(event, status=None, type_id=None, search=None, duplicate=False, checkin=None, page=1,
+                       per_page=25, payment=None):
     checked_sub = (
         db.session.query(
             EventCheckin.registration_id.label('rid'),
@@ -575,6 +627,8 @@ def list_registrations(event, status=None, type_id=None, search=None, duplicate=
         query = query.filter(EventRegistration.status.in_(ACTIVE_STATUSES))
     if type_id:
         query = query.filter(EventRegistration.registration_type_id == type_id)
+    if payment in PAYMENT_FILTERS:
+        query = query.filter(EventRegistration.payment_status.in_(PAYMENT_FILTERS[payment]))
     if duplicate:
         query = query.filter(EventRegistration.possible_duplicate.is_(True), EventRegistration.status.in_(ACTIVE_STATUSES))
     if checkin == 'none':
@@ -589,14 +643,19 @@ def list_registrations(event, status=None, type_id=None, search=None, duplicate=
             EventParticipant.event_id == event.id,
             or_(EventParticipant.full_name.ilike(like), EventParticipant.email.ilike(like), EventParticipant.phone.ilike(like)),
         )
-        query = query.filter(or_(
+        conditions = [
             EventRegistration.registration_number.ilike(like),
             EventRegistration.contact_name.ilike(like),
             EventRegistration.company_name.ilike(like),
             EventRegistration.contact_phone.ilike(like),
             EventRegistration.contact_email.ilike(like),
+            EventRegistration.payment_reference.ilike(like),
             EventRegistration.id.in_(people),
-        ))
+        ]
+        normalized_utr = pay_svc.normalize_utr(search)
+        if pay_svc.UTR_RE.match(normalized_utr):
+            conditions.append(EventRegistration.payment_reference == normalized_utr)
+        query = query.filter(or_(*conditions))
     total = query.count()
     per_page = min(max(per_page, 1), 100)
     page = max(page, 1)

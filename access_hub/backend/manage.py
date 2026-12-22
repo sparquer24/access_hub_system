@@ -2,6 +2,8 @@
 """
 Management script for database operations and seeding.
 """
+import os
+
 import click
 from flask.cli import FlaskGroup
 from app import create_app
@@ -10,6 +12,10 @@ from app.extensions import db
 
 def create_cli_app():
     """Create Flask app for CLI"""
+    # The server's background jobs (camera health sweep, Razorpay payment sync) have no
+    # place in a one-off command, and an open query of theirs could block reset-db.
+    os.environ['CAMERA_HEALTH_SWEEP_SECONDS'] = '0'
+    os.environ['EVENT_PAYMENT_SYNC_SECONDS'] = '0'
     return create_app()
 
 
@@ -21,9 +27,13 @@ def cli():
 
 @cli.command()
 def init_db():
-    """Initialize the database with tables"""
-    db.create_all()
-    click.echo("✅ Database tables created successfully")
+    """Create or update every table by running the migrations (same as `flask db upgrade`)"""
+    # Not db.create_all(): it cannot build this schema (a legacy model's foreign key points
+    # at visitor_details, which only the migrations create), and tables it made would carry
+    # no alembic version, so every later `flask db upgrade` would fail on them.
+    from flask_migrate import upgrade
+    upgrade()
+    click.echo("✅ Database tables are up to date")
 
 
 @cli.command()
@@ -101,11 +111,20 @@ def create_superadmin(email, username, password):
 
 @cli.command()
 def reset_db():
-    """Drop all tables and recreate them (USE WITH CAUTION!)"""
+    """Delete everything in the database and rebuild it from the migrations (USE WITH CAUTION!)"""
     if click.confirm('⚠️  This will delete all data. Are you sure?'):
-        db.drop_all()
-        db.create_all()
-        click.echo("✅ Database reset successfully")
+        from flask_migrate import upgrade
+        from sqlalchemy import text
+        # The whole public schema, not db.drop_all(): that only knows the model tables and
+        # would leave alembic_version and the migration-only tables behind.
+        db.session.execute(text("DROP SCHEMA public CASCADE"))
+        db.session.execute(text("CREATE SCHEMA public"))
+        db.session.execute(text("GRANT ALL ON SCHEMA public TO CURRENT_USER"))
+        db.session.commit()
+        db.session.remove()
+        db.engine.dispose()
+        upgrade()
+        click.echo("✅ Database reset successfully (run the seed next)")
     else:
         click.echo("Operation cancelled")
 

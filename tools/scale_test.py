@@ -21,8 +21,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import perf_snapshot as ps  # noqa: E402
 
-PIPELINE = ("object_detector", "face_recognizer", "camera_manager", "rabbitmq", "redis", "qdrant",
-            "access_hub-qdrant_api-1", "fullstack-backend", "postgres")
+PIPELINE = ("object_detector", "face_recognizer", "camera_manager", "camera-manager", "rabbitmq", "redis", "qdrant",
+            "access_hub-qdrant_api-1", "backend", "accesshub-db")
 LOAD_IMAGE = "access_hub_full_software-object_detector"
 
 
@@ -99,7 +99,7 @@ def run_step(total, args):
     sim = max(0, total - args.real_cameras)
     proc = None
     if sim:
-        cmd = ["docker", "run", "--rm", "--network", "core_net",
+        cmd = ["docker", "run", "--rm", "--network", "accesshub_net",
                "-v", f"{os.path.dirname(os.path.abspath(__file__))}:/tools", "-v", f"{args.frames}:/frames",
                LOAD_IMAGE, "python", "/tools/load_test.py", "--cameras", str(sim),
                "--duration", str(args.warmup + args.window + 15)]

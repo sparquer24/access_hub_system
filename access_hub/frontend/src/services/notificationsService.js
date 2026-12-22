@@ -25,9 +25,9 @@ export const notificationsService = {
     }
   },
 
-  markRead: async (notificationId) => {
+  markRead: async (notificationId, organizationId) => {
     try {
-      const response = await api.put(`/api/v2/notifications/${notificationId}/read`);
+      const response = await api.put(`/api/v2/notifications/${notificationId}/read`, orgParams(organizationId));
       return response.data;
     } catch (error) {
       console.error(`Error marking notification ${notificationId} as read:`, error);

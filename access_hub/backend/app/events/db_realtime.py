@@ -5,11 +5,14 @@ import time
 from sqlalchemy import text
 
 from ..extensions import db, socketio
+from ..utils.scaling import Leader
 
 ALERTS_CHANNEL = "alerts_realtime"
 MOVEMENT_CHANNEL = "visitor_movement_realtime"
 
 _listener_started = False
+# With several workers only one forwards NOTIFY events (each would otherwise send every alert)
+_leader = Leader('db_realtime', ttl_seconds=30)
 
 
 def install_db_notify_triggers():
@@ -118,6 +121,8 @@ def install_db_notify_triggers():
 
     try:
         db.session.execute(text("SET search_path TO public"))
+        # Workers start together: one installs at a time (released when the transaction ends)
+        db.session.execute(text("SELECT pg_advisory_xact_lock(727001)"))
         for stmt in statements:
             db.session.execute(text(stmt))
         db.session.commit()
@@ -144,6 +149,10 @@ def _listen_forever(app):
     Reconnects automatically on failure.
     """
     while True:
+        # A standby worker waits here and takes over when the leader's lock lapses
+        if not _leader.held():
+            time.sleep(5)
+            continue
         raw_conn = None
         cursor = None
         try:
@@ -162,6 +171,9 @@ def _listen_forever(app):
 
             while True:
                 ready, _, _ = select.select([raw_conn], [], [], 5)
+                if not _leader.held():
+                    app.logger.info("Realtime DB listener: another worker took over, standing by")
+                    break
                 if not ready:
                     continue
 

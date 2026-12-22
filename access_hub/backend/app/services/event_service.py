@@ -22,6 +22,7 @@ from ..utils.event_helpers import (
 from ..utils.exceptions import APIException, NotFoundError, ValidationError
 from ..utils.modules import EVENT_MANAGEMENT, org_modules
 from . import event_branding_service as branding_svc
+from . import event_payment_service as pay_svc
 
 KINDS = (INDIVIDUAL, GROUP, COMPANY)
 MAX_ACCESS_AREAS = 8
@@ -185,6 +186,7 @@ def type_to_dict(t, usage=None, public=False):
         'requires_approval': t.requires_approval,
         'pass_category': type_pass_category(t),
         'access_areas': list(t.access_areas or []),
+        'price': pay_svc.rupees(t.price),  # per person, before GST; 0 = free
         'available': available,
         'is_full': available == 0,
     }
@@ -228,6 +230,7 @@ def event_to_dict(event, usage=None, counts=None, include_types=True):
         'allow_attendee_cancellation': event.allow_attendee_cancellation,
         'pass_settings': branding_svc.pass_settings_to_dict(event),
         'banner_url': branding_svc.banner_url(event),
+        'payment': pay_svc.event_payment_info(event),
         'published_at': fmt_utc(event.published_at),
         'cancelled_at': fmt_utc(event.cancelled_at),
         'created_at': fmt_utc(event.created_at),
@@ -270,6 +273,8 @@ def public_event_to_dict(event, include_types=True):
         types = [type_to_dict(t, usage, public=True) for t in event.registration_types if t.is_active]
         data['registration_types'] = types
         data['form_fields'] = merged_form_fields(event.form_fields)
+        if any(t['price'] for t in types):
+            data['payment'] = pay_svc.event_payment_info(event)
         if reg_state == 'open' and types and all(t['is_full'] for t in types):
             data['registration_state'], data['registration_message'] = 'full', 'All places have been taken.'
     return data
@@ -559,6 +564,8 @@ def _apply_types(event, types_payload, usage):
             areas = _access_areas(item.get('access_areas'), f'{prefix}.access_areas', errors)
         else:
             areas = list(t.access_areas or [])
+        # Rupees per person before GST. Changing it later doesn't touch existing registrations.
+        price = pay_svc.parse_rupees(item.get('price'), f'{prefix}.price', errors) if 'price' in item or not t else t.price
 
         if errors:
             continue
@@ -575,6 +582,7 @@ def _apply_types(event, types_payload, usage):
         t.is_active = bool(item.get('is_active', True))
         t.pass_category = category
         t.access_areas = areas or None
+        t.price = price
         t.sort_order = index
         if t.id:
             keep_ids.add(t.id)
@@ -590,6 +598,14 @@ def _apply_types(event, types_payload, usage):
         raise _invalid(errors)
 
 
+def _check_payments_ready(event):
+    """An open paid type needs an active payment setup (UPI or Razorpay), or nobody could pay."""
+    if any(t.is_active and t.price for t in event.registration_types) and \
+            not pay_svc.is_ready(pay_svc.get_settings(event.organization_id)):
+        raise _invalid({'registration_types': 'Some registration types have a price. Set up UPI or Razorpay payments '
+                                              '(Events → Payments) before people can register for them.'})
+
+
 def create_event(organization_id, payload, user_id):
     organization = db.session.get(Organization, organization_id)
     if not organization:
@@ -597,6 +613,7 @@ def create_event(organization_id, payload, user_id):
     event = Event(organization_id=organization_id, created_by=user_id, status=DRAFT)
     _apply_event_fields(event, payload, organization, creating=True)
     _apply_types(event, payload.get('registration_types') or [], {})
+    _check_payments_ready(event)
     event.slug = _unique_slug(slugify(event.title), event.visibility == UNLISTED)
     db.session.add(event)
     db.session.commit()
@@ -616,6 +633,11 @@ def update_event(event, payload):
     if event.status == PUBLISHED and not any(t.is_active for t in event.registration_types):
         db.session.rollback()
         raise _invalid({'registration_types': 'A published event needs at least one active registration type'})
+    try:
+        _check_payments_ready(event)
+    except ValidationError:
+        db.session.rollback()
+        raise
     if old_visibility == PUBLIC and event.visibility == UNLISTED:
         # The old, guessable link must stop working
         event.slug = _unique_slug(slugify(event.title), True, exclude_id=event.id)
@@ -628,6 +650,7 @@ def publish_event(event):
         raise APIException('A cancelled event can’t be published', 409)
     if not any(t.is_active for t in event.registration_types):
         raise _invalid({'registration_types': 'Add at least one registration type before publishing'})
+    _check_payments_ready(event)
     if event.end_at <= utc_now():
         raise _invalid({'end_at': 'This event has already ended'})
     event.status = PUBLISHED

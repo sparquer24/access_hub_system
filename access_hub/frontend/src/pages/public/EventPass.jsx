@@ -8,7 +8,9 @@ import { Modal, message } from 'antd';
 import { publicEventsService, apiMessage } from '../../services/eventsService';
 import { CalendarPlus } from 'lucide-react';
 import PassCard from '../../components/events/PassCard';
-import { downloadIcs } from '../../components/events/eventUtils';
+import UpiPayment, { PaymentReceipt } from '../../components/events/UpiPayment';
+import usePassPolling from '../../components/events/usePassPolling';
+import { awaitingPayment, downloadIcs } from '../../components/events/eventUtils';
 import PublicShell from './PublicShell';
 
 const EventPass = () => {
@@ -20,6 +22,12 @@ const EventPass = () => {
     document.title = 'Your event pass · AccessHub';
     publicEventsService.pass(token).then((res) => setPass(res.data)).catch(() => setNotFound(true));
   }, [token]);
+
+  const { checking, checkStatus } = usePassPolling({
+    token,
+    pass,
+    onUpdated: setPass,
+  });
 
   const cancel = () => Modal.confirm({
     title: 'Cancel your registration?',
@@ -38,6 +46,9 @@ const EventPass = () => {
       }
     },
   });
+
+  const unpaid = pass && awaitingPayment(pass.status, pass.payment?.status);
+  const expired = pass?.status === 'CANCELLED' && pass.cancel_reason === 'Payment not received in time';
 
   if (notFound) {
     return (
@@ -60,13 +71,33 @@ const EventPass = () => {
             <h1 className="font-display text-2xl font-bold text-fg">Your event pass</h1>
             <p className="text-sm text-fg-muted">
               {pass.status === 'CONFIRMED' && 'Show the QR code at the entrance. One code covers everyone on this registration.'}
-              {pass.status === 'PENDING' && 'Waiting for the organiser to approve. Come back to this page: the QR code appears here once approved.'}
+              {unpaid && pass.payment.status === 'DUE' && (
+                pass.payment.provider === 'RAZORPAY'
+                  ? 'Complete your online payment below. Your QR code is issued automatically once payment succeeds.'
+                  : 'Pay by UPI below. Your QR code appears here once the organiser confirms your payment.'
+              )}
+              {unpaid && pass.payment.status === 'SUBMITTED' && 'Your payment is being checked. The QR code appears here once it is confirmed.'}
+              {pass.status === 'PENDING' && !unpaid && 'Waiting for the organiser to approve. Come back to this page: the QR code appears here once approved.'}
               {pass.status === 'REJECTED' && `The organiser didn’t approve this registration.${pass.rejected_reason ? ` Reason: ${pass.rejected_reason}` : ''}`}
-              {pass.status === 'CANCELLED' && 'This registration has been cancelled.'}
+              {pass.status === 'CANCELLED' && !expired && 'This registration has been cancelled.'}
+              {expired && 'This registration was released because the payment wasn’t received within 24 hours. '
+                + (pass.payment?.provider === 'RAZORPAY'
+                  ? 'An online payment that still arrives gets your place back if there is room, or is refunded automatically.'
+                  : 'If you already paid, contact the organiser with your UPI reference number.')}
             </p>
           </div>
-          <PassCard pass={pass} link={window.location.href}
+          {unpaid && (
+            <UpiPayment
+              token={token}
+              pass={pass}
+              onUpdated={setPass}
+              checking={checking}
+              onCheckStatus={checkStatus}
+            />
+          )}
+          <PassCard pass={pass} link={window.location.href} autoDownload
             pdf={(format, o = {}) => publicEventsService.passPdf(token, { format, per_attendee: o.perAttendee ? 1 : undefined })} />
+          <PaymentReceipt payment={pass.payment} status={pass.status} />
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             {pass.event?.slug && (
               <Link to={`/e/${pass.event.slug}`} className="text-sm font-semibold text-brand-700 hover:underline">About this event</Link>

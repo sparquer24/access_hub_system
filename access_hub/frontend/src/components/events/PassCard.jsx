@@ -6,14 +6,14 @@
  * ticket); `pdf(format, { perAttendee })` returns that download. There is no
  * email or SMS, so download and the pass link are how a pass reaches people.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { QRCode, message } from 'antd';
 import {
   CalendarDays, Check, Clock, Copy, Download, Eye, KeyRound, MapPin, ShieldCheck, Ticket, User, Users,
 } from 'lucide-react';
 import { BrandMark } from '../brand/BrandMark';
 import { assetUrl } from '../../services/eventsService';
-import { copyText, fmtDate, fmtTime } from './eventUtils';
+import { awaitingPayment, copyText, fmtDate, fmtTime, saveBlob } from './eventUtils';
 import { categoryOf, initials, PASS, PASS_STATUS, readableOn } from './passDesign';
 import PassPreviewModal, { usePassDownload } from './PassPreviewModal';
 
@@ -49,10 +49,13 @@ const Arches = () => (
   </svg>
 );
 
-const PassCard = ({ pass, link, compact = false, pdf }) => {
+const PassCard = ({ pass, link, compact = false, pdf, autoDownload = false }) => {
   const [copied, setCopied] = useState(false);
   const [preview, setPreview] = useState(false);
   const { busy, download } = usePassDownload();
+  const pdfRef = useRef(pdf);
+  pdfRef.current = pdf;
+  const autoTriggeredRef = useRef(false);
 
   const event = pass.event || {};
   const brand = pass.branding || {};
@@ -60,7 +63,9 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
   const primary = brand.primary_color || PASS.defaultPrimary;
   const accent = brand.accent_color || PASS.defaultAccent;
   const orgName = brand.organization_name || event.organization_name;
-  const status = event.status === 'CANCELLED' ? 'EVENT_CANCELLED' : pass.status;
+  const unpaid = awaitingPayment(pass.status, pass.payment?.status);
+  const status = event.status === 'CANCELLED' ? 'EVENT_CANCELLED' : unpaid ? 'PAYMENT_DUE' : pass.status;
+  const canDownload = pdf && pass.pdf_available !== false; // no PDF before the payment is confirmed
   const isGroup = pass.participant_count > 1;
   const start = event.start_at;
   const end = event.end_at;
@@ -71,6 +76,26 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
     : pass.participants?.[0] || pass.contact_name;
   const qrSize = compact ? 172 : 188;
   const fileBase = `pass-${pass.registration_number}`;
+
+  useEffect(() => {
+    if (!autoDownload || pass.status !== 'CONFIRMED' || !canDownload || !pass.registration_number) return;
+    if (autoTriggeredRef.current) return;
+    const key = `ah_pass_downloaded_${pass.registration_number}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+    autoTriggeredRef.current = true;
+    Promise.resolve(pdfRef.current('a4'))
+      .then((res) => {
+        if (res) saveBlob(res, `${fileBase}.pdf`);
+      })
+      .catch(() => {
+        // Fail silently; manual download buttons remain on screen
+      });
+  }, [autoDownload, pass.status, pass.registration_number, canDownload, fileBase]);
 
   const copy = async () => {
     if (await copyText(link)) {
@@ -89,7 +114,8 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
       ) : (
         <div className="flex items-center justify-center rounded-2xl border-2 border-dashed px-5 text-sm"
           style={{ width: qrSize + 26, height: qrSize + 26, borderColor: '#C7D2FE', color: PASS.inkSubtle }}>
-          {pass.status === 'PENDING' ? 'Your QR code appears here once the organiser approves.' : 'No QR code: this pass can’t be used for entry.'}
+          {unpaid ? 'Your QR code appears here once your payment is confirmed.'
+            : pass.status === 'PENDING' ? 'Your QR code appears here once the organiser approves.' : 'No QR code: this pass can’t be used for entry.'}
         </div>
       )}
       <Label className="mt-3">Registration no.</Label>
@@ -229,7 +255,7 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
       </article>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-        {pdf && (
+        {canDownload && (
           <>
             <button type="button" className="ah-btn ah-btn-md ah-btn-primary w-full sm:w-auto" disabled={Boolean(busy)}
               onClick={() => download('a4', () => pdf('a4'), `${fileBase}.pdf`)}>
@@ -258,7 +284,7 @@ const PassCard = ({ pass, link, compact = false, pdf }) => {
           </button>
         )}
       </div>
-      {pdf && (
+      {canDownload && (
         <PassPreviewModal open={preview} onClose={() => setPreview(false)} title={`Pass ${pass.registration_number}`}
           load={(format) => pdf(format)} />
       )}

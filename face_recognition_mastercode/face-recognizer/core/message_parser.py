@@ -17,6 +17,9 @@ class MessageParser:
 
         image_id = headers.get("image_id", "unknown_0")
         meta = frame_meta(headers, image_id)
+        for flag in ('person_evidence', 'crowd_mode'):
+            if headers.get(flag) == 1:
+                meta[flag] = True
         bboxes = json.loads(headers.get("bboxes", "[]"))
         if "person_bboxes" in headers:
             meta["person_bboxes"] = json.loads(headers["person_bboxes"])

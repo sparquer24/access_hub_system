@@ -19,7 +19,7 @@ else:
 # Engine is created once
 _connect_args = {}
 if ASYNC_DB_URL.startswith("postgresql+asyncpg"):
-    _connect_args = {"server_settings": {"search_path": "main"}}
+    _connect_args = {"server_settings": {"search_path": "public"}}
 
 engine = create_async_engine(
     ASYNC_DB_URL,

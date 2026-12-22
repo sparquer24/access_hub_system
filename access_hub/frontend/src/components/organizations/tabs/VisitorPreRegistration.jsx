@@ -6,9 +6,9 @@ import moment from 'moment';
 
 import { 
 
-  QrCode, UserPlus, Search, CheckCircle, Clock, User, 
+  QrCode, UserPlus, Search, CheckCircle, User, 
 
-  MapPin, Printer, Copy, Check, RefreshCw, AlertCircle, Phone, Mail
+  Printer, Copy, Check, RefreshCw, Phone, Mail
 
 } from 'lucide-react';
 

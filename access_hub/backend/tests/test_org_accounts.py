@@ -54,6 +54,34 @@ def _login(client, username, password):
     return client.post('/api/v2/auth/login', json={'username': username, 'password': password})
 
 
+def test_admin_only_sees_own_organization_even_with_broad_permissions(client, world):
+    world['roles']['org_admin'].permissions = {'organizations': ['read', 'update', 'delete', 'create']}
+    db.session.commit()
+    auth = _auth(world['admin_a_token'])
+    base = '/api/v2/organizations'
+    own, other = world['org_a'].id, world['org_b'].id
+    assert client.get(f'{base}/{own}', headers=auth).status_code == 200
+    assert client.get(f'{base}/{other}', headers=auth).status_code == 403
+    assert client.get(f'{base}/{other}/stats', headers=auth).status_code == 403
+    listing = client.get(base, headers=auth).get_json()['data']['items']
+    assert [row['id'] for row in listing] == [own]
+    assert client.put(f'{base}/{other}', headers=auth, json={'is_active': False}).status_code == 403
+    assert client.put(f'{base}/{own}', headers=auth, json={'is_active': False}).status_code == 403
+    assert client.get('/api/stats/overview', headers=auth).status_code == 403
+    assert client.get(f'{base}/{other}', headers=_auth(world['sa_token'])).status_code == 200
+
+
+def test_super_admin_can_restore_an_inactive_organization(client, world):
+    org = world['org_a']
+    path = f'/api/v2/organizations/{org.id}'
+    auth = _auth(world['sa_token'])
+    assert client.put(path, headers=auth, json={'is_active': False}).status_code == 200
+    assert client.get(path, headers=auth).status_code == 200
+    assert client.get(path + '/stats', headers=auth).status_code == 403
+    assert client.put(path, headers=auth, json={'is_active': True}).status_code == 200
+    assert org.is_active
+
+
 def test_super_admin_creates_org_admin_with_generated_password(client, world):
     org = world['org_b']
     res = client.post(f'/api/v2/organizations/{org.id}/accounts', headers=_auth(world['sa_token']),

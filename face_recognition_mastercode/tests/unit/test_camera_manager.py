@@ -85,6 +85,12 @@ def popen():
         yield p
 
 
+@pytest.fixture(autouse=True)
+def no_stagger(monkeypatch):
+    """Tests start cameras together; the stagger has its own tests."""
+    monkeypatch.setattr(manager, "START_STAGGER_SECONDS", 0.0)
+
+
 @pytest.fixture
 def no_threads():
     """Output relay threads are run inline by the tests that need them."""
@@ -102,6 +108,27 @@ def _start(mgr, camera=CAMERA, now=0):
     managed = mgr.cameras[camera["id"]]
     managed.tick(now)
     return managed
+
+
+class TestFetchActiveCameras:
+    def _response(self, cameras):
+        resp = MagicMock()
+        resp.json.return_value = {"data": cameras}
+        return resp
+
+    def test_asks_the_backend_for_only_its_organizations(self, monkeypatch):
+        monkeypatch.setattr(manager, "ORGANIZATION_IDS", {"org-2", "org-1"})
+        cams = [dict(CAMERA, id="a", organization_id="org-1"), dict(CAMERA, id="b", organization_id="org-3")]
+        with patch.object(manager.requests, "get", return_value=self._response(cams)) as get:
+            result = manager.fetch_active_cameras()
+        assert get.call_args.kwargs["params"] == {"organization_ids": "org-1,org-2"}
+        assert [c["id"] for c in result] == ["a"]  # still filtered here as a safeguard
+
+    def test_unfiltered_manager_sends_no_filter(self, monkeypatch):
+        monkeypatch.setattr(manager, "ORGANIZATION_IDS", set())
+        with patch.object(manager.requests, "get", return_value=self._response([CAMERA])) as get:
+            assert manager.fetch_active_cameras() == [CAMERA]
+        assert get.call_args.kwargs["params"] is None
 
 
 class TestSync:
@@ -125,13 +152,35 @@ class TestSync:
         cameras = [dict(CAMERA, id=f"cam-{i}", name=f"Cam {i}", organization_id=f"org-{i % 2}") for i in range(15)]
         mgr.sync(cameras, now=0)
         for managed in mgr.cameras.values():
-            managed.tick(0)
+            managed.tick(60)  # past the start stagger
         assert popen.call_count == 15
         configs = [json.loads(c.kwargs["env"]["CAMERA_CONFIG_JSON"]) for c in popen.call_args_list]
         assert sorted(c["id"] for c in configs) == sorted(c["id"] for c in cameras)
         # every process streams exactly its own camera, under its own organization
         by_id = {c["id"]: c for c in cameras}
         assert all(by_id[c["id"]]["organization_id"] == c["organization_id"] for c in configs)
+
+    def test_cameras_that_appear_together_start_one_stagger_apart(self, mgr, popen, monkeypatch):
+        monkeypatch.setattr(manager, "START_STAGGER_SECONDS", 1.0)
+        cameras = [dict(CAMERA, id=f"cam-{i}", name=f"Cam {i}") for i in range(5)]
+        mgr.sync(cameras, now=100)
+        for managed in mgr.cameras.values():
+            managed.tick(100)
+        assert popen.call_count == 1  # only the first is due right away
+        for managed in mgr.cameras.values():
+            managed.tick(102.5)
+        assert popen.call_count == 3
+        for managed in mgr.cameras.values():
+            managed.tick(104)
+        assert popen.call_count == 5
+
+    def test_camera_added_later_starts_immediately(self, mgr, popen, monkeypatch):
+        monkeypatch.setattr(manager, "START_STAGGER_SECONDS", 5.0)
+        mgr.sync([CAMERA], now=0)
+        mgr.cameras["cam-1"].tick(0)
+        mgr.sync([CAMERA, dict(CAMERA, id="cam-2", name="Two")], now=30)
+        mgr.cameras["cam-2"].tick(30)
+        assert popen.call_count == 2
 
     def test_camera_without_stream_url_is_not_started_and_logged_once(self, mgr):
         camera = dict(CAMERA, source_url=None)

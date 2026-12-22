@@ -16,10 +16,26 @@ from app.models.leave_request import LeaveRequest
 from app.models.camera import Camera
 from app.models.location import Location
 from app.utils.decorators import manager_required, team_access_required, tenant_required
-from flask_jwt_extended import jwt_required
+from flask_jwt_extended import jwt_required, get_jwt
 from app.utils.org_time import caller_org_today
+from app.utils.modules import assert_module, EMPLOYEE_ATTENDANCE
+from app.services.task_service import task_report
 
 bp = Blueprint('manager', __name__, url_prefix='/api/v2/manager')
+
+
+@bp.get('/reports/tasks')
+@jwt_required()
+@tenant_required
+@manager_required
+def get_task_report():
+    assert_module(g.organization_id, EMPLOYEE_ATTENDANCE)
+    claims = get_jwt()
+    is_manager = str(claims.get('role')).lower() == 'manager'
+    department = claims.get('department_id') if is_manager else None
+    if is_manager and not department:
+        return jsonify(message='A manager department is required'), 403
+    return jsonify(task_report(g.organization_id, department, request.args.get('period', 'this_month')))
 
 @bp.route('/team/members', methods=['GET'])
 @jwt_required()

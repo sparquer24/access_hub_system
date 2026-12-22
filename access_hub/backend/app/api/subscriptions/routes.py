@@ -335,7 +335,7 @@ def check_feature_access():
     
     # Validate feature
     try:
-        from ..constants.subscription_plans import FeatureKey
+        from ...constants.subscription_plans import FeatureKey
         feature_enum = FeatureKey(feature_key)
     except ValueError:
         return jsonify({
@@ -346,7 +346,7 @@ def check_feature_access():
     
     organization_id = g.organization_id
     
-    from ..middleware.subscription_middleware import check_subscription_access
+    from ...middleware.subscription_middleware import check_subscription_access
     has_access, error_info = check_subscription_access(organization_id, feature_enum)
     
     if has_access:

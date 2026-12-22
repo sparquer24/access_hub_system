@@ -29,6 +29,15 @@ nobody, or match someone else, hand the track over (FaceTracker.hand_over): that
 starts a new, unnamed track. And a name the track already carries never records an event
 by itself: the face must have matched that person within EVENT_FACE_MATCH_SECONDS.
 
+Crowds. Faces are linked in this order: overlap with where a track's face is now (a moving
+face is compared only with where its motion puts it, never where it was: the person behind
+walks into the spot the one in front just left), then at the head of a track's body box
+(head_fit; a person followed by their body while turned away gets their own track back),
+then the nearest face. Face-less person boxes continue a track only within a body's
+step of where its motion puts it (update_bodies). Clothing matches can keep a name on
+screen, but the faces alone decide whom a track is confirmed as for events
+(identity(face_only=True)): a clothing similarity is no face score.
+
 A track ends when its face isn't seen for TRACK_MAX_AGE_SECONDS. The person's next
 appearance is a new track; core.recent_faces remembers confirmed people for a few
 minutes so that track can be identified even from faces the enrolled photo doesn't match.
@@ -87,11 +96,65 @@ FRAME_INTERVAL = 0.2
 MAX_SHIFT_FACE_WIDTHS = 3.0
 # Weight of the newest motion when updating a track's velocity (0..1).
 VELOCITY_SMOOTHING = 0.6
+# A face's motion is projected forward at most this long (it may have stopped behind someone) ...
+MAX_PREDICT_SECONDS = 1.0
+# ... and once its track has this many frames, it is compared only with where the motion puts
+# it, not also with where it last was (its first motion may come from a wrong link).
+MOTION_TRUSTED_AFTER = 3
 # A spot where an object was mistaken for a face is remembered this long after it was last
 # seen there; a new box overlapping it this much starts out as that object.
 STATIC_ZONE_SECONDS = 600.0
 STATIC_ZONE_IOU = 0.4
 MAX_STATIC_ZONES = 32
+
+# ── where a face sits in its person's box (head_fit) ─────────────────────────
+# A face is at the top of its person box, centred across the shoulders, about 0.7 face heights
+# below the box top (hair above the face). That holds whether the box shows the whole body or,
+# in a crowd, only the head and shoulders of someone half hidden behind others, so faces are
+# placed by face heights from the box top, not by a share of the box height.
+HEAD_MAX_SIDE_OFFSET = 0.6       # face centre from the box's centre line, in box widths (0.5 = edge)
+HEAD_DEPTH_RANGE = (-0.3, 2.5)   # face centre below the box top, in face heights ...
+HEAD_EXPECTED_DEPTH = 0.7
+HEAD_MAX_BOX_DEPTH = 0.7         # ... and never below this share of the box height
+FACE_TO_BODY_WIDTH = (0.1, 1.0)  # face width / person box width
+
+# ── following bodies without a face (update_bodies) ──────────────────────────
+# A face-less person box continues a track when it overlaps the track's body box this much, or
+# its centre moved at most BODY_MAX_SHIFT body widths per FRAME_INTERVAL from where the track's
+# motion puts it (BODY_MAX_SHIFT_CAP at most), and its height changed less than BODY_SIZE_RATIO.
+# In a crowd the next person's body is about one body width away, so the old allowance of
+# 1.2 widths in any frame let a turned-away body continue a neighbour's track (and name).
+BODY_IOU_THRESHOLD = 0.3
+BODY_MAX_SHIFT = 0.6
+BODY_MAX_SHIFT_CAP = 1.2
+BODY_SIZE_RATIO = 1.6
+
+
+def head_fit(face, person, side_slack=0.0):
+    """
+    How well face box `face` (xyxy) sits where a head belongs in person box `person` (xyxy):
+    a cost (0 = centred at the expected depth, lower is better), or None when it can't be
+    that person's face (off to the side, too low, or a size that doesn't fit the body).
+    """
+    fx1, fy1, fx2, fy2 = [float(v) for v in face]
+    px1, py1, px2, py2 = [float(v) for v in person]
+    fw, fh = max(fx2 - fx1, 1.0), max(fy2 - fy1, 1.0)
+    pw, ph = max(px2 - px1, 1.0), max(py2 - py1, 1.0)
+    if not FACE_TO_BODY_WIDTH[0] <= fw / pw <= FACE_TO_BODY_WIDTH[1]:
+        return None
+    fcx, fcy = (fx1 + fx2) / 2, (fy1 + fy2) / 2
+    side = abs(fcx - (px1 + px2) / 2) / pw
+    depth = (fcy - py1) / fh
+    if side > HEAD_MAX_SIDE_OFFSET + side_slack:
+        return None
+    if not HEAD_DEPTH_RANGE[0] <= depth <= HEAD_DEPTH_RANGE[1] or fcy > py1 + HEAD_MAX_BOX_DEPTH * ph:
+        return None
+    return 2.0 * side + 0.5 * abs(depth - HEAD_EXPECTED_DEPTH)
+
+
+def _height_ratio(a, b):
+    ha, hb = max(a[3] - a[1], 1.0), max(b[3] - b[1], 1.0)
+    return max(ha, hb) / min(ha, hb)
 
 
 class Track:
@@ -99,9 +162,21 @@ class Track:
         self.id = track_id
         self.box = box
         self.first_seen = ts
+        self.evidence_sent = False
+        self.visit_confirmed = False
+        self.evidence_origin = None
+        self.body_moved = False
+        self.displaced_frames = 0
+        self.person_frames = 0
         self.last_seen = ts
+        # When `box` (the face) and, from face-less person boxes, `body_box` were last updated
+        self.face_seen = ts if box is not None else None
+        self.body_seen = None
         self.frames = 0
         self.votes = deque(maxlen=MAX_VOTES)     # (identity, score) per good-quality face
+        # Per vote (same order): False for a clothing (body appearance) match, which only keeps
+        # a name on screen and never counts towards the face votes that decide events
+        self.vote_from_face = deque(maxlen=MAX_VOTES)
         self.liveness = deque(maxlen=MAX_LIVENESS)
         self.best_quality = -1.0
         self.best_crop = None
@@ -122,14 +197,13 @@ class Track:
         self.first_verify_at = None
         # Face centre velocity in px/s (None until the face has been seen twice)
         self.velocity = None
+        # Body box centre velocity in px/s, from face-less person boxes (update_bodies)
+        self.body_velocity = None
         # (identity, embedding) of faces that matched an enrolled photo on their own; moved
         # to core.recent_faces once the track is confirmed as that person
         self.anchored = deque(maxlen=MAX_VOTES)
         # (identity, body_vec) stashed alongside anchored faces for short-term body continuity
         self.anchored_bodies = deque(maxlen=MAX_VOTES)
-        # People this track's *faces* voted for (enrolled photo or recent-face memory). A
-        # person voted for only by clothing (core.recent_bodies) is shown but never logged.
-        self.face_supported = set()
         # Motion since the track began, to tell a person from a plant or object the face
         # detector keeps firing on: real people move, objects stay put.
         self._origin = _center(box) if box is not None else None
@@ -158,8 +232,13 @@ class Track:
         """identity is (kind, id) for a match, UNKNOWN for a good face that matched nobody.
         from_face=False marks a clothing (body appearance) match."""
         self.votes.append((identity, score))
-        if from_face and identity != UNKNOWN:
-            self.face_supported.add(identity)
+        self.vote_from_face.append(bool(from_face))
+
+    def _votes(self, face_only=False):
+        """(identity, score) of the track's votes; with face_only, without the clothing matches."""
+        if not face_only:
+            return list(self.votes)
+        return [v for v, from_face in zip(self.votes, self.vote_from_face) if from_face]
 
     def has_unknown_face(self):
         """A good-quality face on this track matched nobody."""
@@ -281,26 +360,37 @@ class Track:
         return self.mean_score(identity)
 
     # ── decisions ────────────────────────────────────────────────────────
-    def known_counts(self):
-        return Counter(identity for identity, _ in self.votes if identity != UNKNOWN)
+    def known_counts(self, face_only=False):
+        return Counter(identity for identity, _ in self._votes(face_only) if identity != UNKNOWN)
 
-    def identity(self, min_votes, min_agreement, strong_votes=None, strong_score=None):
+    def identity(self, min_votes, min_agreement, strong_votes=None, strong_score=None, face_only=False):
         """
         Confirmed (kind, id) of a known person, or None. With strong_votes / strong_score,
         fewer matches suffice when they are all clear ones (average similarity at least
         strong_score): someone running past may give only two good frames.
+        The faces decide first (votes and fused face, clothing matches left out): the person
+        they confirm is the track's identity, and the only one that can record events.
+        Clothing matches count only when the faces alone confirm nobody (a name kept on screen
+        for a turned-away person). A clothing similarity (~0.9) is no face score: it must not
+        make one weak face match "strong". face_only=True gives the faces' decision only.
         """
-        counts = self.known_counts()
-        found = self._vote_identity(counts, min_votes, min_agreement, strong_votes, strong_score)
+        found = self._decide(min_votes, min_agreement, strong_votes, strong_score, face_only=True)
+        if found is not None or face_only:
+            return found
+        return self._decide(min_votes, min_agreement, strong_votes, strong_score, face_only=False)
+
+    def _decide(self, min_votes, min_agreement, strong_votes, strong_score, face_only):
+        counts = self.known_counts(face_only)
+        found = self._vote_identity(counts, min_votes, min_agreement, strong_votes, strong_score, face_only)
         return found if found is not None else self._fused_identity(counts, min_agreement, strong_score)
 
     def by_fusion(self, min_votes, min_agreement, strong_votes=None, strong_score=None):
         """The track is identified only thanks to its fused face (single-face votes alone aren't enough)."""
-        counts = self.known_counts()
-        return (self._vote_identity(counts, min_votes, min_agreement, strong_votes, strong_score) is None
+        counts = self.known_counts(face_only=True)
+        return (self._vote_identity(counts, min_votes, min_agreement, strong_votes, strong_score, True) is None
                 and self._fused_identity(counts, min_agreement, strong_score) is not None)
 
-    def _vote_identity(self, counts, min_votes, min_agreement, strong_votes, strong_score):
+    def _vote_identity(self, counts, min_votes, min_agreement, strong_votes, strong_score, face_only=False):
         if not counts:
             return None
         identity, n = counts.most_common(1)[0]
@@ -309,7 +399,7 @@ class Track:
         if n >= min_votes:
             return identity
         if strong_votes and strong_score is not None and n >= strong_votes:
-            scores = [s for i, s in self.votes if i == identity and s is not None]
+            scores = [s for i, s in self._votes(face_only) if i == identity and s is not None]
             if scores and sum(scores) / len(scores) >= strong_score:
                 return identity
         return None
@@ -405,6 +495,7 @@ class FaceTracker:
         """
         new = Track(next(self._ids), track.box, ts, self.fusion_max)
         new.body_box, new.velocity, new.person_seen = track.body_box, track.velocity, track.person_seen
+        new.face_seen = ts
         new.has_face_evidence, new.frames, new.linked_by_overlap = True, 1, False
         tracks = self._tracks.get(camera_key, [])
         self._tracks[camera_key] = [new if t is track else t for t in tracks] if track in tracks else tracks + [new]
@@ -436,60 +527,72 @@ class FaceTracker:
             if box is None:
                 continue
             for ti, track in enumerate(tracks):
-                if track.box is None:
-                    continue
+                if track.box is None or self._body_newer(track):
+                    continue  # no face yet, or turned away since: its body box places the face
                 if _size_ratio(box, track.box) > self.max_size_ratio:
                     continue
                 # Compare with where the face should be now: a fast walker moves several
                 # face-widths between frames, which plain overlap misses.
-                gap = abs(ts - track.last_seen)
+                face_seen = track.face_seen if track.face_seen is not None else track.last_seen
+                gap = abs(ts - face_seen)
                 expected = track.box
-                if track.velocity is not None and ts > track.last_seen:
-                    dt = ts - track.last_seen
+                if track.velocity is not None and ts > face_seen:
+                    dt = min(ts - face_seen, MAX_PREDICT_SECONDS)
                     expected = _shifted(track.box, track.velocity[0] * dt, track.velocity[1] * dt)
                 allowed = min(self.max_center_shift * max(gap / FRAME_INTERVAL, 1.0),
                               max(MAX_SHIFT_FACE_WIDTHS, self.max_center_shift))
-                iou = max(_iou(box, track.box), _iou(box, expected))
-                shift = min(_center_shift(box, track.box), _center_shift(box, expected))
-                if iou >= self.iou_threshold or shift <= allowed:
-                    # Prefer overlap; among non-overlapping, prefer the smallest shift
-                    candidates.append((iou, -shift, di, ti))
-                    overlap[(di, ti)] = iou >= self.iou_threshold
+                if track.velocity is not None and track.frames >= MOTION_TRUSTED_AFTER:
+                    # A moving person is where their motion puts them, not where they were: in a
+                    # crowd, the person behind walks into the spot the one in front just left.
+                    iou, shift = _iou(box, expected), _center_shift(box, expected)
+                else:
+                    iou = max(_iou(box, track.box), _iou(box, expected))
+                    shift = min(_center_shift(box, track.box), _center_shift(box, expected))
+                overlapping = iou >= self.iou_threshold
+                if overlapping or shift <= allowed:
+                    # Overlap first (largest first); among the rest, the smallest shift
+                    candidates.append((overlapping, iou if overlapping else 0.0, -shift, di, ti))
+                    overlap[(di, ti)] = overlapping
         candidates.sort(reverse=True)
 
         assigned = [None] * len(boxes)
         used_tracks = set()
         overlapped = set()
-        for _, _, di, ti in candidates:
-            if assigned[di] is not None or ti in used_tracks:
-                continue
-            assigned[di] = tracks[ti]
-            used_tracks.add(ti)
-            if overlap.get((di, ti)):
-                overlapped.add(di)
 
-        # Re-link faces to existing body-only (or face-lost) tracks whose body_box contains the face,
-        # preserving the same track ID across face <-> back-turned <-> face transitions.
+        def link(pairs):
+            for *_, di, ti in pairs:
+                if assigned[di] is not None or ti in used_tracks:
+                    continue
+                assigned[di] = tracks[ti]
+                used_tracks.add(ti)
+                if overlap.get((di, ti)):
+                    overlapped.add(di)
+
+        # 1. Faces overlapping where a track's face is now
+        link([c for c in candidates if c[0]])
+
+        # 2. Faces at the head of a track's body box: body-only tracks, and people followed by their
+        # body while turned away, preserving the same track ID across face <-> back-turned <-> face
+        # transitions. Before the nearby-face links below: a face turned away for a while is
+        # stale, and the face coming back would be linked to whoever stood nearest to it. Only
+        # the head spot counts: in a crowd, neighbours' faces lie inside each other's body boxes.
         body_candidates = []
         for di, box in enumerate(boxes):
             if box is None or assigned[di] is not None:
                 continue
-            fcx, fcy = _center(box)
             for ti, track in enumerate(tracks):
                 if ti in used_tracks or track.body_box is None:
                     continue
-                px1, py1, px2, py2 = track.body_box
-                pw = max(1.0, float(px2 - px1))
-                ph = max(1.0, float(py2 - py1))
-                if (px1 - 0.15 * pw <= fcx <= px2 + 0.15 * pw
-                        and py1 - 0.10 * ph <= fcy <= py1 + 0.75 * ph):
-                    body_candidates.append((-(pw * ph), di, ti))
-        body_candidates.sort(reverse=True)
-        for _, di, ti in body_candidates:
-            if assigned[di] is not None or ti in used_tracks:
-                continue
-            assigned[di] = tracks[ti]
-            used_tracks.add(ti)
+                # where the body box should be now (it is from an earlier frame), with a little
+                # extra room sideways: the next person in a line walks into the old one
+                cost = head_fit(box, self._expected_body(track, ts), side_slack=0.05)
+                if cost is not None:
+                    body_candidates.append((cost, di, ti))
+        body_candidates.sort()
+        link(body_candidates)
+
+        # 3. Faces near where a track's face is now (fast walkers, a missed frame)
+        link([c for c in candidates if not c[0]])
 
         for di, box in enumerate(boxes):
             if box is None:
@@ -502,8 +605,9 @@ class FaceTracker:
                 assigned[di] = track
             else:
                 track.note_box(box)
-            if track.box is not None and ts > track.last_seen:
-                dt = ts - track.last_seen
+            face_seen = track.face_seen if track.face_seen is not None else track.last_seen
+            if track.box is not None and ts > face_seen and not self._body_newer(track):
+                dt = ts - face_seen
                 (ox, oy), (nx, ny) = _center(track.box), _center(box)
                 v = ((nx - ox) / dt, (ny - oy) / dt)
                 track.velocity = v if track.velocity is None else (
@@ -511,8 +615,12 @@ class FaceTracker:
                     VELOCITY_SMOOTHING * v[1] + (1 - VELOCITY_SMOOTHING) * track.velocity[1],
                 )
             if ts >= track.last_seen or track.box is None:
+                if self._body_newer(track) and track.body_velocity is not None:
+                    track.velocity = track.body_velocity  # the body's motion while the face was away
                 track.box = box
                 track.last_seen = max(track.last_seen, ts)
+                track.face_seen = ts
+                track.body_velocity = None  # the face's motion is the newer one again
             track.has_face_evidence = True
             track.linked_by_overlap = di in overlapped
             track.frames += 1
@@ -538,15 +646,20 @@ class FaceTracker:
             for ti, track in enumerate(tracks):
                 if track.id in exclude or track.body_box is None:
                     continue
-                iou = _iou(b_box, track.body_box)
-                shift = _center_shift(b_box, track.body_box)
-                if iou >= 0.2 or shift <= 1.2:
-                    candidates.append((iou, -shift, di, ti))
+                if _height_ratio(b_box, track.body_box) > BODY_SIZE_RATIO:
+                    continue
+                expected = self._expected_body(track, ts)
+                iou = max(_iou(b_box, track.body_box), _iou(b_box, expected))
+                shift = min(_center_shift(b_box, track.body_box), _center_shift(b_box, expected))
+                gap = max(ts - track.last_seen, 0.0)
+                allowed = min(BODY_MAX_SHIFT * max(gap / FRAME_INTERVAL, 1.0), BODY_MAX_SHIFT_CAP)
+                if iou >= BODY_IOU_THRESHOLD or shift <= allowed:
+                    candidates.append((iou >= BODY_IOU_THRESHOLD, iou, -shift, di, ti))
         candidates.sort(reverse=True)
 
         assigned = [None] * len(body_boxes)
         used = set()
-        for _, _, di, ti in candidates:
+        for *_, di, ti in candidates:
             if assigned[di] is not None or ti in used:
                 continue
             assigned[di] = tracks[ti]
@@ -560,10 +673,45 @@ class FaceTracker:
                 track = Track(next(self._ids), None, ts, self.fusion_max)
                 tracks.append(track)
                 assigned[di] = track
+            elif track.body_box is not None and ts > track.last_seen:
+                dt = ts - track.last_seen
+                (ox, oy), (nx, ny) = _center(track.body_box), _center(b_box)
+                v = ((nx - ox) / dt, (ny - oy) / dt)
+                old = track.body_velocity
+                track.body_velocity = v if old is None else (
+                    VELOCITY_SMOOTHING * v[0] + (1 - VELOCITY_SMOOTHING) * old[0],
+                    VELOCITY_SMOOTHING * v[1] + (1 - VELOCITY_SMOOTHING) * old[1],
+                )
+            # Without a face, require sustained displacement before publishing
+            # a person. A fixed plant can jitter or briefly change box size.
+            if track.evidence_origin is None:
+                track.evidence_origin = (*_center(b_box), max(6, (b_box[3] - b_box[1]) * 0.06))
+            elif ts > track.last_seen and not track.body_moved:
+                ox, oy, threshold = track.evidence_origin
+                cx, cy = _center(b_box)
+                displaced = (cx - ox)**2 + (cy - oy)**2 >= threshold**2
+                track.displaced_frames = track.displaced_frames + 1 if displaced else 0
+                track.body_moved = track.displaced_frames >= 2
             if ts >= track.last_seen:
                 track.body_box = tuple(b_box)
                 track.last_seen = ts
+                track.body_seen = ts
             track.frames += 1
 
         self._tracks[camera_key] = tracks
         return assigned
+
+    @staticmethod
+    def _body_newer(track):
+        """The track's body was followed (face-less) after its face was last seen: turned away."""
+        return track.body_seen is not None and (track.face_seen is None or track.body_seen > track.face_seen)
+
+    @staticmethod
+    def _expected_body(track, ts):
+        """Where the track's body box should be at `ts`: moved along the body's (or, before the
+        body was followed on its own, the face's) motion, for at most MAX_PREDICT_SECONDS."""
+        velocity = track.body_velocity if track.body_velocity is not None else track.velocity
+        if velocity is None or ts <= track.last_seen:
+            return track.body_box
+        dt = min(ts - track.last_seen, MAX_PREDICT_SECONDS)
+        return _shifted(track.body_box, velocity[0] * dt, velocity[1] * dt)

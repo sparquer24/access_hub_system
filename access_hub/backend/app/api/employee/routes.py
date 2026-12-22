@@ -16,8 +16,21 @@ from app.models.leave_request import LeaveRequest
 from app.utils.decorators import role_required, tenant_isolation
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 from app.utils.org_time import caller_org_today
+from app.utils.modules import assert_module, EMPLOYEE_ATTENDANCE
+from app.services.task_service import employee_timer
 
 bp = Blueprint('EmployeeDetail', __name__, url_prefix='/api/employee')
+
+
+@bp.get('/tasks')
+@bp.post('/tasks/start', defaults={'action': 'start'})
+@bp.post('/tasks/stop', defaults={'action': 'stop'})
+@jwt_required()
+@role_required('employee', 'manager', 'org_admin')
+def tasks(action=None):
+    org_id = get_jwt().get('organization_id')
+    assert_module(org_id, EMPLOYEE_ATTENDANCE)
+    return jsonify(employee_timer(get_jwt_identity(), org_id, action, request.get_json(silent=True)))
 
 
 def _get_current_user_id():

@@ -333,6 +333,11 @@ class TestUnknownAndEmergency:
         AccessRulesService.set_emergency(w['org'], 30)
         db.session.commit()
         now = datetime.utcnow()
+        # The fixture visit is dated DAY; move it to today so the test doesn't expire with the calendar.
+        visit = db.session.get(VisitorHistoryDetails, w['visit'])
+        visit.from_date = visit.to_date = now.date()
+        visit.check_in_time = now - timedelta(hours=1)
+        db.session.commit()
         assert emp(client, w, 'dev', 'roof', now)['access_status'] == 'authorized'
         assert vis(client, w, 'roof', now)['reason'] == 'emergency_override'
         db.session.add(AccessWatchlist(organization_id=w['org'], person_type='employee',

@@ -58,7 +58,9 @@ from ..models import (
 )
 from ..utils import modules as mod
 from ..utils.org_time import org_zone, utc_to_org_local
+from ..utils.snapshot_codec import compact_snapshot
 from .access_rules_service import AccessRulesService
+from .person_search import person_match
 
 SNAPSHOT_ENTITY = 'floor_log'
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
@@ -75,6 +77,7 @@ REASON_LABELS = {
     'visit_expired': 'Visit ended or expired',
     'floor_not_allowed': 'Not allowed on this floor',
     'unregistered_person': 'Not registered',
+    'face_unclear': 'Face unclear · review the person snapshot',
     'spoof_detected': 'Face shown on a photo or screen',
     'recently_checked_out': 'Leaving after check-out',
     'outside_visit_hours': 'Outside visit hours',
@@ -219,6 +222,8 @@ def alert_person_name(alert):
         return alert.visitor.name
     if alert.employee is not None:
         return alert.employee.full_name
+    if alert.alert_type == 'person_unverified':
+        return 'Unverified person'
     return 'Spoof attempt' if alert.alert_type == 'spoof' else UNKNOWN_NAME
 
 
@@ -303,10 +308,11 @@ class FloorLogService:
         size = _valid_jpeg_size(snapshot) if snapshot else None
         if not size:
             return
+        snapshot, mime_type, size = compact_snapshot(snapshot, size)
         if replace:
             current = Image.query.filter_by(entity_type=SNAPSHOT_ENTITY, entity_id=log.id, deleted=False).first()
             if current is not None:
-                current.image_base64, current.file_size = snapshot, size
+                current.image_base64, current.file_size, current.mime_type = snapshot, size, mime_type
                 return
         db.session.add(Image(
             entity_type=SNAPSHOT_ENTITY,
@@ -315,7 +321,7 @@ class FloorLogService:
             image_base64=snapshot,
             image_type='snapshot',
             file_size=size,
-            mime_type='image/jpeg',
+            mime_type=mime_type,
             capture_device='camera',
             capture_location=camera.name if camera else None,
         ))
@@ -391,7 +397,7 @@ class FloorLogService:
         elif person_type == 'visitor':
             name = visitor.name
         else:
-            name = UNKNOWN_NAME
+            name = 'Unverified person' if reason == 'face_unclear' else UNKNOWN_NAME
 
         log = FloorLog(
             id=str(uuid.uuid4()),
@@ -428,22 +434,28 @@ class FloorLogService:
 
     @staticmethod
     def raise_alert(*, organization_id, camera, visitor, alert_type, reason, event_time, snapshot,
-                    location_id=None, floor=None, employee=None, severity=None):
+                    location_id=None, floor=None, employee=None, severity=None, track_key=None):
         """
         Add an alert (or count another sighting on the open alert of the same type
         for the same visitor / employee, or for unknown people, at the same
         camera); the caller commits. Returns (alert, created).
 
-        Unknown people are merged too: one stranger standing in front of a camera
-        would otherwise raise a new alert every few seconds. Two strangers within
-        the window share one alert; each still has their own floor log row and photo.
+        Tracked anonymous sightings are deduplicated by camera and track.
+        Legacy senders without track keys retain time-window merging.
         """
         cam_location, cam_floor, _ = _camera_place(camera)
         location_id = location_id or cam_location
         floor = floor or cam_floor
 
         window = _merge_window()
-        if camera is not None and window:
+        tracked_id = None
+        if track_key and camera:
+            tracked_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                f'accesshub/{organization_id}/{camera.id}/{alert_type}/{track_key}'))
+            existing = db.session.get(Alert, tracked_id)
+            if existing is not None:
+                return existing, False
+        elif camera is not None and window:
             if visitor is not None:
                 same_person = Alert.visitor_id == visitor.id
             elif employee is not None:
@@ -467,8 +479,15 @@ class FloorLogService:
                 return existing, False
 
         now = datetime.utcnow()
+        # Alert photos have no MIME column. Preserve legacy raw JPEGs and
+        # include the media type for compact WebP so both viewers can decode it.
+        size = _valid_jpeg_size(snapshot) if snapshot else None
+        if size:
+            encoded, mime, _ = compact_snapshot(snapshot, size)
+            if mime == 'image/webp':
+                snapshot = f'data:image/webp;base64,{encoded}'
         alert = Alert(
-            id=str(uuid.uuid4()),
+            id=tracked_id or str(uuid.uuid4()),
             organization_id=organization_id,
             visitor_id=visitor.id if visitor else None,
             employee_id=employee.id if employee else None,
@@ -597,7 +616,8 @@ class FloorLogService:
         return log, alert, alert_created
 
     @staticmethod
-    def unknown_sighting(*, organization_id, camera, event_time, snapshot=None, floor=None, spoof=False):
+    def unknown_sighting(*, organization_id, camera, event_time, snapshot=None, floor=None, spoof=False,
+                         person_only=False, track_key=None):
         """
         Someone the cameras don't recognize, or (spoof=True) a face shown on a
         photo or screen, at any camera. Ignored (None, None, False) when the
@@ -607,16 +627,19 @@ class FloorLogService:
         if not unknown_alerts_enabled(organization_id, camera):
             return None, None, False
         alert_type, reason = ('spoof', 'spoof_detected') if spoof else ('unknown_visitor', 'unregistered_person')
+        if person_only:
+            alert_type, reason = 'person_unverified', 'face_unclear'
         alert, created = None, False
         if spoof or AccessRulesService.unknown_alert_wanted(camera):
             alert, created = FloorLogService.raise_alert(
                 organization_id=organization_id, camera=camera, visitor=None, alert_type=alert_type,
                 reason=reason, event_time=event_time, snapshot=snapshot, floor=floor,
-                severity=AccessRulesService.unknown_severity(camera, spoof=spoof),
+                severity='info' if person_only else AccessRulesService.unknown_severity(camera, spoof=spoof),
+                track_key=track_key,
             )
         log, _ = FloorLogService.record(
             organization_id=organization_id, person_type='unknown', event_time=event_time, camera=camera,
-            access_status='unauthorized', reason=reason, snapshot=snapshot, alert=alert,
+            access_status='unverified' if person_only else 'unauthorized', reason=reason, snapshot=snapshot, alert=alert,
             alert_created=created, floor=floor,
         )
         return log, alert, created
@@ -793,12 +816,7 @@ class FloorLogService:
         if filters.get('floor'):
             query = query.filter(func.lower(FloorLog.floor) == filters['floor'].lower())
         if filters.get('q'):
-            term = f"%{filters['q'].strip()}%"
-            query = (query.outerjoin(Employee, Employee.id == FloorLog.employee_id)
-                     .outerjoin(OrganizationVisitor, OrganizationVisitor.id == FloorLog.visitor_id)
-                     .filter(or_(FloorLog.person_name.ilike(term),
-                                 Employee.employee_code.ilike(term),
-                                 OrganizationVisitor.phone.ilike(term))))
+            query = query.filter(person_match(FloorLog, organization_id, filters['q'], FloorLog.person_name))
         return query
 
     @staticmethod
@@ -820,7 +838,6 @@ class FloorLogService:
         if filters.get('access_status'):
             query = query.filter(FloorLog.access_status == filters['access_status'])
 
-        total = query.count()
         logs = (query.options(
                     joinedload(FloorLog.camera).load_only(Camera.id, Camera.name, Camera.camera_type),
                     joinedload(FloorLog.location),
@@ -836,7 +853,11 @@ class FloorLogService:
                         .with_entities(FloorLog.person_type, FloorLog.access_status, func.count(FloorLog.id))
                         .group_by(FloorLog.person_type, FloorLog.access_status).all())
         summary = {'total': 0, 'employee': 0, 'visitor': 0, 'unknown': 0, 'unauthorized': 0}
+        # Reuse the grouped counts instead of scanning the same history again.
+        total = 0
         for person_type, status, count in summary_rows:
+            if person_type in person_types and (not filters.get('access_status') or status == filters['access_status']):
+                total += count
             summary['total'] += count
             summary[person_type] = summary.get(person_type, 0) + count
             if status == 'unauthorized':
@@ -860,13 +881,17 @@ class FloorLogService:
         for entity_type, entity_id in rows:
             with_image.add((entity_type, entity_id))
 
+        alert_ids = [log.alert_id for log in logs if log.alert_id]
+        with_alert_photo = {row[0] for row in db.session.query(Alert.id).filter(
+            Alert.id.in_(alert_ids), Alert.annotated_image_base64.isnot(None)
+        ).all()} if alert_ids else set()
         out = []
         for l in logs:
             camera, location = l.camera, l.location
             employee, visitor = l.employee, l.visitor
             has_snapshot = ((SNAPSHOT_ENTITY, l.id) in with_image
                             or (l.presence_event_id and ('presence_event', l.presence_event_id) in with_image)
-                            or bool(l.alert_id))
+                            or l.alert_id in with_alert_photo)
             out.append({
                 'id': l.id,
                 'organization_id': l.organization_id,

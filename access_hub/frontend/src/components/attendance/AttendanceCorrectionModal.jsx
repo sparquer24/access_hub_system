@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from 'antd';
-import { Clock, Calendar, FileText, AlertCircle, Send } from 'lucide-react';
+import { Clock, Send } from 'lucide-react';
 import { attendanceChangeRequestsAPI } from '../../services/employeeServices';
 import { useToast } from '../../contexts/ToastContext';
 import { Button } from '../ui';

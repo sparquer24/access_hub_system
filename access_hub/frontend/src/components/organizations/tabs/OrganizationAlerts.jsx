@@ -23,6 +23,7 @@ const TAB_HEADERS = {
 };
 
 const TYPE_LABELS = {
+  person_unverified: 'Person detected · face unclear',
   unknown_visitor: 'Unknown person',
   unknown: 'Unknown person',
   unauthorized: 'Unauthorized visitor',
@@ -34,6 +35,16 @@ const TYPE_LABELS = {
   after_hours: 'After hours',
   former_employee: 'Former employee',
   overstay: 'Overstay',
+  floor_violation: 'Floor violation',
+};
+
+const CATEGORIES = {
+  'Face unclear': ['person_unverified'],
+  'Unknown person': ['unknown_visitor', 'unknown'],
+  'Access violation': ['unauthorized', 'restricted_zone', 'floor_violation', 'former_employee'],
+  'Blocked or watched': ['blacklist_hit', 'blocklist', 'watchlist'],
+  'Time violation': ['after_hours', 'overstay'],
+  'Spoof attempt': ['spoof'],
 };
 
 const SEVERITIES = ['critical', 'warning', 'info'];
@@ -58,7 +69,7 @@ const toImageSrc = (annotatedImageBase64) => {
   return `data:image/jpeg;base64,${annotatedImageBase64}`;
 };
 
-const toUiAlert = (alert) => {
+const toUiAlert = (alert, timeZone) => {
   const alertType = alert?.alert_type || 'unknown';
   const alertTime = alert?.alert_time ? new Date(alert.alert_time) : null;
   return {
@@ -72,13 +83,14 @@ const toUiAlert = (alert) => {
     sightings: alert?.sighting_count || 1,
     typeLabel: TYPE_LABELS[alertType] || alertType.replace(/_/g, ' '),
     alertType,
+    category: Object.keys(CATEGORIES).find((key) => CATEGORIES[key].includes(alertType)) || 'Other',
     // Alerts from the access rules carry their own severity; older ones are judged by type
     severity: SEVERITIES.includes(alert?.severity) ? alert.severity : normalizeType(alertType),
-    alertTimeLabel: alertTime ? alertTime.toLocaleString('en-IN') : 'Unknown time',
+    alertTimeLabel: alertTime ? alertTime.toLocaleString('en-IN', { timeZone }) : 'Unknown time',
     status: alert?.alert_status || 'yet_to_handle',
     isReviewed: alert?.alert_status === 'handled',
     reviewedBy: alert?.handled_by_name || null,
-    reviewedAtLabel: alert?.handled_at ? new Date(alert.handled_at).toLocaleString('en-IN') : null,
+    reviewedAtLabel: alert?.handled_at ? new Date(alert.handled_at).toLocaleString('en-IN', { timeZone }) : null,
     annotatedImageBase64: alert?.annotated_image_base64 || null
   };
 };
@@ -103,7 +115,7 @@ const extractAlerts = (responsePayload) => {
 
 const OrganizationAlerts = ({
   organizationId, activeTab = 'info', showActivityLog = true, onCloseSidebar, onAlertCountChange,
-  focusAlertId = null, onFocusDone,
+  focusAlertId = null, onFocusDone, canClean = false,
 }) => {
   const { success, error: showError } = useToast();
   const [alerts, setAlerts] = useState([]);
@@ -121,6 +133,23 @@ const OrganizationAlerts = ({
   const [wantedId, setWantedId] = useState(null);
   // To review (default) / Reviewed / All
   const [view, setView] = useState('open');
+  const [category, setCategory] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState([]);
+  const [cleaning, setCleaning] = useState(false);
+  const filtered = Boolean(category || from || to || query);
+  const clearFilters = () => {
+    setCategory(''); setFrom(''); setTo(''); setSearch(''); setQuery('');
+  };
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => { setSelected([]); }, [organizationId, view, category, from, to, search]);
+  const requestId = useRef(0);
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   // How many are listed, for "Load more" (a ref, so loading doesn't re-trigger itself)
@@ -160,32 +189,59 @@ const OrganizationAlerts = ({
 
   const loadAlerts = useCallback(async ({ silent = false, more = false } = {}) => {
     if (!organizationId) return;
+    const id = ++requestId.current;
     try {
       if (more) setLoadingMore(true);
       else if (!silent) setLoadingAlerts(true);
       const response = await visitorService.getAlerts(organizationId, {
         status: view,
+        ...(category && { alert_types: CATEGORIES[category].join(',') }),
+        ...(query && { q: query }),
+        ...(from && { org_from: from }),
+        ...(to && { org_to: to }),
         limit: PAGE_SIZE,
         offset: more ? listedRef.current : 0,
       });
-      const rows = extractAlerts(response).map(toUiAlert);
+      if (id !== requestId.current) return;
+      const rows = extractAlerts(response).map((alert) => toUiAlert(alert, response?.data?.timezone));
+      if (!more) setSelected((ids) => ids.filter((id) => rows.some(
+        (row) => row.id === id && row.isReviewed && row.annotatedImageBase64)));
       const count = Number(response?.data?.total ?? rows.length) || 0;
       setAlerts((prev) => (more ? [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))] : rows));
       setTotal(count);
-      if (view === 'open') {
+      if (view === 'open' && !filtered) {
         if (typeof onAlertCountChange === 'function') onAlertCountChange(count);
       } else {
         refreshOpenCount();
       }
     } catch (err) {
+      if (id !== requestId.current) return;
       console.error('Failed to fetch alerts:', err);
       showError('Failed to fetch alerts');
       if (!more) setAlerts([]);
     } finally {
-      if (more) setLoadingMore(false);
-      else if (!silent) setLoadingAlerts(false);
+      if (id === requestId.current) {
+        setLoadingMore(false);
+        setLoadingAlerts(false);
+      }
     }
-  }, [organizationId, showError, onAlertCountChange, refreshOpenCount, view]);
+  }, [organizationId, showError, onAlertCountChange, refreshOpenCount, view, category, from, to, query, filtered]);
+
+  const removePhotos = async () => {
+    if (!window.confirm(`Permanently delete ${selected.length} selected reviewed alert photo(s)? Linked floor logs may lose their photo. All event records will remain.`)) return;
+    setCleaning(true);
+    try {
+      await visitorService.clearReviewedPhotos(organizationId, selected);
+      setAlerts((rows) => rows.map((row) => selected.includes(row.id)
+        ? { ...row, annotatedImageBase64: null } : row));
+      setSelected([]);
+      success('Reviewed photos deleted. Event history retained.');
+    } catch {
+      showError('Could not delete photos. Refresh the list and try again.');
+    } finally {
+      setCleaning(false);
+    }
+  };
 
   const loadLogs = useCallback(async () => {
     if (!showActivityLog || !organizationId) return;
@@ -239,8 +295,11 @@ const OrganizationAlerts = ({
   useEffect(() => {
     if (!focusAlertId) return;
     setWantedId(focusAlertId);
+    clearFilters();
     setView('open');
     onFocusDone?.();
+    // Runs once per requested alert; onFocusDone is an inline callback from the parent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusAlertId]);
 
   useEffect(() => {
@@ -281,12 +340,13 @@ const OrganizationAlerts = ({
       if (view === 'open') {
         setAlerts((prev) => {
           const next = prev.filter((item) => item.id !== alertId);
-          if (typeof onAlertCountChange === 'function' && next.length !== prev.length) {
+          if (!filtered && typeof onAlertCountChange === 'function' && next.length !== prev.length) {
             onAlertCountChange(Math.max(0, total - 1));
           }
           return next;
         });
         setTotal((t) => Math.max(0, t - 1));
+        if (filtered) refreshOpenCount();
       } else {
         // Reviewed / All: the card stays, now marked as reviewed
         setAlerts((prev) => prev.map((item) => (item.id === alertId
@@ -354,6 +414,7 @@ const OrganizationAlerts = ({
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
+              {alert.category !== alert.typeLabel && <p className="text-xs text-ink-500">{alert.category}</p>}
               <p className="text-xs font-semibold text-ink-800 truncate capitalize">{alert.typeLabel}</p>
               <span className={`text-[0.7857rem] px-1.5 py-0.5 rounded-full border font-semibold ${styles.badge}`}>
                 {alert.severity}
@@ -391,6 +452,15 @@ const OrganizationAlerts = ({
                   See photo
                 </button>
               )}
+              {canClean && view === 'reviewed' && hasImage && alert.isReviewed && (
+                <label className="inline-flex items-center gap-1 text-xs">
+                  <input type="checkbox" checked={selected.includes(alert.id)}
+                    disabled={cleaning || (selected.length >= 50 && !selected.includes(alert.id))}
+                    onChange={() => setSelected((ids) => ids.includes(alert.id)
+                      ? ids.filter((id) => id !== alert.id) : [...ids, alert.id])} />
+                  Select photo
+                </label>
+              )}
               {alert.isReviewed ? (
                 <span className="inline-flex items-center gap-1 text-[0.7857rem] font-medium text-emerald-700">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -427,7 +497,7 @@ const OrganizationAlerts = ({
                   : `${total} alert${total === 1 ? '' : 's'}`}
               </p>
               <h3 className="text-sm font-medium text-ink-500 leading-tight mt-0.5">
-                Unrecognised or unauthorised people seen by a camera
+                Camera detections and access issues
               </h3>
             </div>
             {onCloseSidebar && (
@@ -459,6 +529,38 @@ const OrganizationAlerts = ({
                 </button>
               ))}
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-800">
+              <select aria-label="Issue category" value={category} onChange={(e) => setCategory(e.target.value)}
+                className="h-8 min-w-0 flex-1 rounded-md border border-ink-200 bg-white px-1">
+                <option value="">All categories</option>
+                {Object.keys(CATEGORIES).map((name) => <option key={name}>{name}</option>)}
+              </select>
+              {(filtered || search) && <button type="button" className="font-semibold underline" onClick={clearFilters}>Clear filters</button>}
+            </div>
+            <input type="search" aria-label="Search people" placeholder="Name, employee code or phone"
+              maxLength={120} value={search} onChange={(e) => setSearch(e.target.value)}
+              className="mt-2 w-full rounded-md border border-ink-200 px-2 py-1.5 text-xs" />
+            <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-ink-600">
+              <label>From
+                <input type="date" value={from} onChange={(e) => {
+                  setFrom(e.target.value);
+                  if (e.target.value && (!to || to < e.target.value)) setTo(e.target.value);
+                }} className="block w-full min-w-0 rounded-md border border-ink-200 p-1" />
+              </label>
+              <label>Through
+                <input type="date" value={to} onChange={(e) => {
+                  setTo(e.target.value);
+                  if (e.target.value && from > e.target.value) setFrom(e.target.value);
+                }} className="block w-full min-w-0 rounded-md border border-ink-200 p-1" />
+              </label>
+            </div>
+            <p className="mt-1 text-xs text-ink-500">Dates use the organization’s time zone.</p>
+            {canClean && view === 'reviewed' && selected.length > 0 && (
+              <button type="button" onClick={removePhotos} disabled={cleaning || loadingAlerts}
+                className="mt-2 rounded-md border border-red-200 px-2 py-1 text-xs font-semibold text-red-700">
+                Delete selected photos ({selected.length})
+              </button>
+            )}
           </div>
 
           <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto">
@@ -494,7 +596,8 @@ const OrganizationAlerts = ({
               </>
             ) : (
               <div className="py-8 text-center text-ink-500 text-sm">
-                {view === 'open' ? 'All clear. Nothing to review right now.'
+                {filtered ? 'No alerts match these filters.'
+                  : view === 'open' ? 'All clear. Nothing to review right now.'
                   : view === 'reviewed' ? 'No reviewed alerts yet.' : 'No alerts yet.'}
               </div>
             )}
@@ -618,7 +721,7 @@ const PhotoViewer = ({ alerts, previewId, onChange, onReview, reviewing }) => {
   const download = () => {
     const a = document.createElement('a');
     a.href = src;
-    a.download = `alert-${alert.id}.jpg`;
+    a.download = `alert-${alert.id}.${src.startsWith('data:image/webp') ? 'webp' : 'jpg'}`;
     a.click();
   };
 
@@ -661,6 +764,7 @@ const PhotoViewer = ({ alerts, previewId, onChange, onReview, reviewing }) => {
                 critical ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
                 {alert.severity}
               </span>
+              <span className="ml-2 text-xs font-medium text-ink-600">{alert.category}</span>
               <h2 className="mt-1.5 text-lg font-bold capitalize leading-snug text-ink-900">{alert.typeLabel}</h2>
               {alert.visitorName && alert.visitorName.toLowerCase() !== alert.typeLabel.toLowerCase() && (
                 <p className="text-sm text-ink-600">{alert.visitorName}</p>
@@ -717,6 +821,7 @@ PhotoViewer.propTypes = {
 };
 
 OrganizationAlerts.propTypes = {
+  canClean: PropTypes.bool,
   organizationId: PropTypes.oneOfType([PropTypes.string, PropTypes.number]),
   activeTab: PropTypes.string,
   showActivityLog: PropTypes.bool,

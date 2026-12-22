@@ -6,5 +6,5 @@ import App from './App';
 test('renders the landing page', async () => {
   window.history.pushState({}, '', '/');
   render(<App />);
-  expect(await screen.findByText(/Every entrance\./i)).toBeInTheDocument();
+  expect(await screen.findByText(/Accounted for\./i)).toBeInTheDocument();
 });

@@ -370,6 +370,9 @@ def create_app():
     from .api.employees.routes import bp as employees_v2_bp
     app.register_blueprint(employees_v2_bp)
 
+    from .api.onboarding import bp as onboarding_bp
+    app.register_blueprint(onboarding_bp)
+
     # Register legacy employee blueprint (singular) which exposes
     # endpoints like /api/employee/profile and attendance helper routes.
     try:
@@ -524,7 +527,7 @@ def create_app():
     def readiness_check():
         try:
             # Query to count tables in the 'public' schema, which is standard for user tables.
-            query = text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main'")
+            query = text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
             result = db.session.execute(query)
             # .scalar_one() fetches the first column of the first row and ensures there is exactly one result.
             table_count = result.scalar_one()
@@ -552,7 +555,13 @@ def create_app():
     from .utils.security_config import is_origin_allowed
     # python-engineio accepts a callable here (base_server.py checks callable());
     # Flask-SocketIO's type hints only list str | list[str].
-    socketio.init_app(app, cors_allowed_origins=is_origin_allowed)  # pyright: ignore[reportArgumentType]
+    # With several workers (BACKEND_WORKERS > 1) events go through a Redis queue so a client on any
+    # worker receives them (utils/scaling.py); with one worker there is no queue.
+    from .utils.scaling import socketio_queue_url
+    socketio.init_app(
+        app, cors_allowed_origins=is_origin_allowed,  # pyright: ignore[reportArgumentType]
+        message_queue=socketio_queue_url(),
+    )
     
     # Import and register event handlers
     from . import events
@@ -565,6 +574,14 @@ def create_app():
     # Notify when a camera stops sending video (off with CAMERA_HEALTH_SWEEP_SECONDS=0)
     from .services.camera_health_service import start_camera_health_monitor
     start_camera_health_monitor(app)
+
+    # Backup check of online event payments with Razorpay (off with EVENT_PAYMENT_SYNC_SECONDS=0)
+    from .services.event_payment_reconciler import start_event_payment_reconciler
+    start_event_payment_reconciler(app)
+
+    # Delete onboarding documents, drafts and face photos that are no longer needed
+    from .services.onboarding_retention import start_onboarding_retention
+    start_onboarding_retention(app)
 
     return app
 
@@ -603,6 +620,40 @@ def _register_module_guards(app):
     from .utils import modules as mod
     from .utils.exceptions import ForbiddenError
     from .utils.helpers import get_current_user, assert_org_access
+    from .middleware.org_admin import bind_admin_scope
+
+    @jwt.token_verification_loader
+    def _active_session(header, claims):
+        from .models import User
+        user = db.session.get(User, claims['sub'])
+        bind_admin_scope(user)
+        org_id = (user.organization_id if user else None) or claims.get('organization_id')
+        return not org_id or mod.active_org_id(org_id)
+
+    @jwt.token_verification_failed_loader
+    def _inactive_session(header, claims):
+        return jsonify(success=False, message='Organization is inactive',
+                       error_code='ORGANIZATION_DISABLED', session_blocked=claims is not None), 403
+
+    @app.before_request
+    def _require_active_target():
+        if request.method == 'OPTIONS' or not request.blueprint or request.blueprint == 'internal':
+            return None
+        # Keep the organization itself accessible for reactivation by a super admin.
+        if request.endpoint in ('organizations_api.get_organization', 'organizations_api.update_organization',
+                                'organizations_api.delete_organization'):
+            return None
+        org_id = mod.request_organization_id(include_caller=False)
+        if org_id:
+            from .models import Organization
+            organization = db.session.get(Organization, str(org_id))
+            if organization and not mod.organization_active(organization):
+                # A disabled caller needs the session-level response even when
+                # the target is explicit, so the browser can clear its session.
+                if request.headers.get('Authorization'):
+                    from flask_jwt_extended import verify_jwt_in_request
+                    verify_jwt_in_request(optional=True, verify_type=False)
+                return _inactive_session(None, None)
 
     @app.before_request
     def _require_org_modules():

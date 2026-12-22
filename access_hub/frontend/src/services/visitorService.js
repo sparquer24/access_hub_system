@@ -295,6 +295,13 @@ export const visitorService = {
    * @param {string} alertId - Alert ID
    * @returns {Promise}
    */
+  clearReviewedPhotos: async (organizationId, ids) => {
+    const response = await api.post(
+      `${ORG_VISITOR_API_BASE}/${organizationId}/visitors/alerts/cleanup`, { ids },
+    );
+    return response.data;
+  },
+
   acknowledgeAlert: async (organizationId, alertId) => {
     try {
       console.log('✅ Acknowledging alert:', { organizationId, alertId });

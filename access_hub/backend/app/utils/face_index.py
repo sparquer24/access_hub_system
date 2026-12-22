@@ -215,6 +215,13 @@ def stored_face_photos(entity_type, entity_id, limit=MAX_REENROLL_PHOTOS):
         .order_by(Image.primary.desc(), case((Image.image_type == FACE_ANGLE, 0), else_=1), Image.created_at.desc())
         .all()
     )
+    if entity_type == "employee" and not images:
+        # Self-service portraits are for display only. Retry from consented captures.
+        from app.models import Onboarding
+        from app.services.onboarding_files import enrollment_photos
+        application = Onboarding.query.filter_by(employee_id=entity_id, state="approved").first()
+        if application:
+            return enrollment_photos(application)[:limit]
     deduped = []
     seen = set()
     for img in images:

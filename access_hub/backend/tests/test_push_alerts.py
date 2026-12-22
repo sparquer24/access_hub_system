@@ -295,6 +295,48 @@ def test_bell_list_shows_alert_status(client, world):
     assert 'alert_status' not in by_alert[None]   # not an alert
 
 
+def test_review_reaches_every_bell_even_after_read(client, world, monkeypatch):
+    from app.services.notification_service import socketio
+    from app.services.visitor_service import VisitorService
+    org = world['org_a']
+    alert, notif = _real_alert(org)
+    admin = _auth(world['admin_a'])
+    assert client.put(f'/api/v2/notifications/{notif.id}/read', headers=admin).status_code == 200
+    emitted = []
+    monkeypatch.setattr(socketio, 'emit', lambda event, payload, room=None: emitted.append((event, payload, room)))
+    VisitorService.acknowledge_alert(org.id, alert.id, world['admin_a'].id)
+    assert any(e == 'alert_handled' and p['id'] == alert.id and r == f'org_{org.id}' for e, p, r in emitted)
+    assert any(e == 'notifications_read' and notif.id in p['ids'] for e, p, r in emitted)
+    items = client.get('/api/v2/notifications', headers=_auth(world['guard_a'])).get_json()['data']['items']
+    assert items[0]['alert_status'] == 'handled' and items[0]['is_read']
+
+
+def test_direct_admin_notification_is_private(client, world, monkeypatch):
+    from app.services.notification_service import socketio
+    rooms = []
+    monkeypatch.setattr(socketio, 'emit', lambda event, payload, room=None: rooms.append(room))
+    admin = world['admin_a']
+    notif = NotificationService.create_notification(world['org_a'].id, 'late_arrival', 'Late', 'Late', user_id=admin.id)
+    assert rooms == [f'user_{admin.id}']
+    for other in ['guard_a', 'admin_b']:
+        assert client.put(f'/api/v2/notifications/{notif.id}/read', headers=_auth(world[other])).status_code == 404
+    assert client.put(f'/api/v2/notifications/{notif.id}/read', headers=_auth(admin)).status_code == 200
+
+
+def test_inactive_organization_rejects_login_and_new_notifications(client, world):
+    org = world['org_a']
+    admin = world['admin_a']
+    auth = _auth(admin)
+    org.is_active = False
+    db.session.commit()
+    from app.utils.exceptions import AuthenticationError
+    with pytest.raises(AuthenticationError):
+        AuthService.login(admin.username, 'Password!1')
+    assert client.get('/api/v2/notifications', headers=auth).status_code == 403
+    assert NotificationService.create_notification(org.id, 'security_alert', 'Test', 'Test') is None
+    assert Notification.query.count() == 0
+
+
 def test_alerts_list_open_reviewed_all(client, world):
     from app.services.visitor_service import VisitorService
     reviewed, _ = _real_alert(world['org_a'])
@@ -313,6 +355,60 @@ def test_alerts_list_open_reviewed_all(client, world):
     assert set(got) == {reviewed.id}
     assert got[reviewed.id]['handled_by_name'] == 'admin_a'
     assert set(ids('status=all')) == {reviewed.id, open_alert.id}
+    open_alert.alert_type = 'person_unverified'
+    db.session.commit()
+    assert set(ids('status=all&alert_types=unknown,person_unverified')) == {open_alert.id}
+    assert not ids('status=reviewed&alert_types=person_unverified')
+    assert not ids('status=open&org_to=2000-01-01')
+
+
+def test_person_search_and_reviewed_photo_cleanup(client, world, monkeypatch):
+    from datetime import datetime
+    from app.models import OrganizationVisitor
+    from app.models.audit_log import AuditLog
+    org = world['org_a']
+    alert, _ = _real_alert(org)
+    other, _ = _real_alert(world['org_b'])
+    pending, _ = _real_alert(org)
+    visitor = OrganizationVisitor(organization_id=org.id, name='Ravi Roy', phone='9876543210')
+    db.session.add(visitor)
+    db.session.flush()
+    alert.visitor_id = visitor.id
+    from app.models import FloorLog
+    from app.services.floor_log_service import FloorLogService
+    from app.utils import modules as mod
+    monkeypatch.setattr(mod, 'modules_for_org_id', lambda _: {mod.VISITOR_MANAGEMENT: True})
+    org.timezone = 'Asia/Kolkata'
+    db.session.add(FloorLog(organization_id=org.id, person_type='visitor', visitor_id=visitor.id,
+                            alert_id=alert.id, first_seen_at=datetime(2026, 12, 20, 19)))
+    alert.alert_time = datetime(2026, 12, 20, 19)
+    alert.alert_status = other.alert_status = 'handled'
+    alert.annotated_image_base64 = other.annotated_image_base64 = pending.annotated_image_base64 = 'abc'
+    db.session.commit()
+    url = f'/api/v2/organizations/{org.id}/visitors/alerts'
+    day = datetime(2026, 12, 21).date()
+    logs, count, summary = FloorLogService.list_logs(org.id, {
+        'q': 'Ravi', 'date_from': day, 'date_to': day, 'person_types': ['visitor']})
+    assert count == summary['visitor'] == 1
+    assert FloorLogService.serialize_many(logs)[0]['has_snapshot']
+    auth = _auth(world['admin_a'])
+    for term, total in [('ravi', 1), ('65432', 1), ('missing', 0), ('_', 0)]:
+        res = client.get(url, headers=auth, query_string={
+            'q': term, 'org_from': '2026-12-21', 'org_to': '2026-12-21', 'status': 'all'})
+        assert res.get_json()['data']['total'] == total
+    assert client.get(url + '?org_from=2026-12-22&org_to=2026-12-21', headers=auth).status_code == 400
+    cleanup = url + '/cleanup'
+    assert client.post(cleanup, headers=_auth(world['guard_a']), json={'ids': [alert.id]}).status_code == 403
+    for invalid in (pending, other):
+        assert client.post(cleanup, headers=auth, json={'ids': [alert.id, invalid.id]}).status_code == 409
+        assert alert.annotated_image_base64 == invalid.annotated_image_base64 == 'abc'
+    res = client.post(cleanup, headers=auth, json={'ids': [alert.id]})
+    assert res.status_code == 200, res.get_json()
+    db.session.refresh(alert)
+    assert alert.annotated_image_base64 is None and alert.visitor_id == visitor.id
+    assert not FloorLogService.serialize_many(logs)[0]['has_snapshot']
+    audit = AuditLog.query.filter_by(action='delete_alert_photos', organization_id=org.id).one()
+    assert audit.user_id == world['admin_a'].id and audit.new_values['alert_ids'] == [alert.id]
 
 
 def test_push_title_names_person_and_camera(client, world):

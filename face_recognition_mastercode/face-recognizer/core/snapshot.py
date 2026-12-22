@@ -44,6 +44,21 @@ def encode_snapshot(crop):
         return None
 
 
+def boxed_person_snapshot(image, box):
+    """Crop a little context and outline the observed body. Never mark the shared frame."""
+    height, width = image.shape[:2]
+    x1, y1, x2, y2 = map(int, box)
+    x1, y1, x2, y2 = max(0, x1), max(0, y1), min(width, x2), min(height, y2)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    pad = max(8, (x2 - x1) // 5)
+    left, top = max(0, x1 - pad), max(0, y1 - pad)
+    crop = image[top:y2 + pad, left:x2 + pad].copy()
+    cv2.rectangle(crop, (x1 - left, y1 - top), (x2 - left - 1, y2 - top - 1),
+                  (0, 185, 255), max(2, (y2 - y1) // 100))
+    return encode_snapshot(crop)
+
+
 def person_snapshot(image, bbox):
     """
     Head-and-shoulders JPEG around a face, base64 encoded, for the attendance log;

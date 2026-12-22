@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 
 import redis
+from ..utils.modules import organization_active
 
 FLAGS_KEY = "cam:flags:{}"
 CONFIG_VERSION_KEY = "cam:config_version"
@@ -104,7 +105,7 @@ class CameraRuntimeService:
             pipe = cls.client().pipeline(transaction=False)
             for camera in cameras:
                 deleted = camera.deleted_at is not None
-                active = bool(camera.is_active) and not deleted
+                active = bool(camera.is_active) and not deleted and organization_active(camera.organization)
                 key = FLAGS_KEY.format(camera.id)
                 pipe.hset(key, mapping={
                     "active": int(active),

@@ -12,6 +12,23 @@ logger = setup_logger("QdrantHandler")
 client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
 
 
+# Every search filters on these. Without a payload index Qdrant checks the filter point by point,
+# which slows down and loses recall once many organizations share the one collection.
+INDEXED_FIELDS = ("organization_id", "person_type", "person_id")
+
+
+def _ensure_payload_indexes():
+    """Create the filter indexes (a no-op when they exist; also fixes collections made before them)."""
+    for field in INDEXED_FIELDS:
+        try:
+            client.create_payload_index(
+                collection_name=COLLECTION_NAME, field_name=field,
+                field_schema=models.PayloadSchemaType.KEYWORD,
+            )
+        except Exception as e:
+            logger.warning(f"Could not index '{field}': {e}")
+
+
 def create_collection() -> bool:
     """
     Ensure the unified collection exists; create if not.
@@ -26,6 +43,7 @@ def create_collection() -> bool:
             logger.info(f"Created unified collection '{COLLECTION_NAME}'")
         else:
             logger.info(f"Collection '{COLLECTION_NAME}' already exists.")
+        _ensure_payload_indexes()
         return True
     except Exception as e:
         logger.error(f"Failed to create/check collection: {e}")

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from flask import current_app
 
 from ..extensions import db
-from ..models import Camera, CameraLog
+from ..models import Camera, CameraLog, Organization
 from ..utils.url_safety import redact
 
 STATUSES = ("success", "warning", "error")
@@ -85,7 +85,9 @@ class CameraLogService:
         """
         events = [e for e in (events or [])[:MAX_BATCH] if isinstance(e, dict) and e.get("camera_id")]
         ids = {e["camera_id"] for e in events}
-        cameras = {c.id: c for c in Camera.query.filter(Camera.id.in_(ids)).all()} if ids else {}
+        cameras = {c.id: c for c in Camera.query.join(Camera.organization).filter(
+            Camera.id.in_(ids), Organization.is_active.is_(True), Organization.deleted_at.is_(None)
+        ).all()} if ids else {}
         saved = 0
         for e in events:
             camera = cameras.get(e["camera_id"])
@@ -104,6 +106,9 @@ class CameraLogService:
             saved += 1
         db.session.commit()
         cls.purge_old()
+        # Camera status reports arrive all day, which makes them a convenient hourly timer
+        from .snapshot_retention_service import SnapshotRetentionService
+        SnapshotRetentionService.purge_old()
         return saved, len(events) - saved
 
     @staticmethod

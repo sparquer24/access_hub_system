@@ -22,7 +22,7 @@ labels and never decide access.
 
 from functools import wraps
 
-from flask import g, request
+from flask import request
 
 EMPLOYEE_ATTENDANCE = 'employee_attendance'
 VISITOR_MANAGEMENT = 'visitor_management'
@@ -65,9 +65,19 @@ def modules_from_features(enabled_features):
     return {key: bool(features.get(key, _MISSING_KEY_DEFAULT[key])) for key in MODULES}
 
 
+def organization_active(organization):
+    return bool(organization and organization.is_active and organization.deleted_at is None)
+
+
+def active_org_id(organization_id):
+    from ..extensions import db
+    from ..models import Organization
+    return bool(organization_id and organization_active(db.session.get(Organization, str(organization_id))))
+
+
 def org_modules(organization):
     """{module: bool} for an Organization row (all False when it doesn't exist)."""
-    if organization is None:
+    if not organization_active(organization):
         return {key: False for key in MODULES}
     return modules_from_features(organization.enabled_features)
 
@@ -76,13 +86,11 @@ def modules_for_org_id(organization_id):
     """Cached per request: several checks in one request cost one query."""
     if not organization_id:
         return None
-    cache = getattr(g, '_org_modules_cache', None)
+    cache = getattr(request, '_org_modules_cache', None) if request else None
     if cache is None:
         cache = {}
-        try:
-            g._org_modules_cache = cache
-        except RuntimeError:  # outside an app context
-            pass
+        if request:
+            request._org_modules_cache = cache
     if organization_id not in cache:
         from ..models import Organization
         org = Organization.query.filter_by(id=str(organization_id)).first()
@@ -108,7 +116,7 @@ def assert_module(organization_id, *keys):
         raise ForbiddenError(module_disabled_message(keys))
 
 
-def request_organization_id():
+def request_organization_id(include_caller=True):
     """
     The organization a request is about: the URL (org_id / organization_id),
     then ?organization_id=, then a JSON body's organization_id, then the
@@ -126,6 +134,8 @@ def request_organization_id():
         body = request.get_json(silent=True)
         if isinstance(body, dict) and body.get('organization_id'):
             return body['organization_id']
+    if not include_caller:
+        return None
     from .helpers import get_current_user
     user = get_current_user() or {}
     return user.get('organization_id')

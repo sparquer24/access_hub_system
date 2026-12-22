@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 
-from ...models.event import CONFIRMED, EVENT_CANCELLED, PASS_CATEGORIES, PASS_GENERAL, PASS_GROUP, PUBLISHED
+from ...models.event import CONFIRMED, EVENT_CANCELLED, PASS_CATEGORIES, PASS_GENERAL, PASS_GROUP, PAYMENT_OPEN, PUBLISHED
 from ...utils.event_helpers import person_qr_payload, to_local, utc_now, zone
 from .. import event_branding_service as branding_svc
 
@@ -57,6 +57,7 @@ class PassView:
 
     issued_at: Optional[datetime] = None
     sample: bool = False
+    payment_pending: bool = False  # PENDING because the payment isn't confirmed yet (not approval)
 
     # --- Derived, for templates ------------------------------------------------
 
@@ -74,7 +75,16 @@ class PassView:
             return 'SAMPLE'
         if self.event_status == EVENT_CANCELLED:
             return 'EVENT_CANCELLED'
+        if self.status == 'PENDING' and self.payment_pending:
+            return 'PAYMENT_DUE'
         return self.status
+
+    @property
+    def pending_qr_message(self):
+        """Why there is no QR code yet, for a PENDING pass."""
+        if self.payment_pending:
+            return 'Your QR code appears here once your payment is confirmed.'
+        return 'Your QR code appears here once the organiser approves this registration.'
 
     @property
     def tz_abbr(self):
@@ -174,6 +184,9 @@ def build_instructions(view, custom_text=None, multi_day=False):
         if multi_day:
             lines.append('Check in once on each day you attend.')
         lines.append('Keep this pass private: the QR code is your entry.')
+    elif view.status == 'PENDING' and view.payment_pending:
+        lines.append('Payment for this registration has not been confirmed yet.')
+        lines.append('Your QR code appears on your pass link once the organiser confirms your payment.')
     elif view.status == 'PENDING':
         lines.append('This registration is awaiting the organiser’s approval.')
         lines.append('Your QR code appears on your pass link once it is approved.')
@@ -233,6 +246,7 @@ def build_pass_view(registration, participant=None, now=None):
     view = PassView(
         registration_number=registration.registration_number,
         status=registration.status,
+        payment_pending=registration.status == 'PENDING' and registration.payment_status in PAYMENT_OPEN,
         type_name=rtype.name if rtype else None,
         pass_category=resolve_category(rtype),
         access_areas=clean_areas(getattr(rtype, 'access_areas', None)),

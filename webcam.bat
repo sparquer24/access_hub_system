@@ -19,10 +19,13 @@ if %ERRORLEVEL% EQU 0 (
 title %WEBCAM_TITLE%
 
 set "WEBCAM_DEVICE="
+set "MEDIAMTX_HOST_PORT="
 for /f "usebackq tokens=1,* delims==" %%a in (".env") do (
     if "%%a"=="WEBCAM_DEVICE" set "WEBCAM_DEVICE=%%b"
+    if "%%a"=="MEDIAMTX_HOST_PORT" set "MEDIAMTX_HOST_PORT=%%b"
 )
 if not defined WEBCAM_DEVICE set "WEBCAM_DEVICE=Integrated Camera"
+if not defined MEDIAMTX_HOST_PORT set "MEDIAMTX_HOST_PORT=8554"
 
 where ffmpeg >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
@@ -31,14 +34,14 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b 1
 )
 
-echo Streaming webcam "%WEBCAM_DEVICE%" to rtsp://localhost:8554/webcam
+echo Streaming webcam "%WEBCAM_DEVICE%" to rtsp://localhost:%MEDIAMTX_HOST_PORT%/webcam
 echo Close this window to stop the webcam.
 
 :loop
 ffmpeg -hide_banner -loglevel warning ^
     -f dshow -rtbufsize 100M -framerate 30 -video_size 1280x720 -i video="%WEBCAM_DEVICE%" ^
     -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -pix_fmt yuv420p -g 30 ^
-    -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/webcam
+    -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%MEDIAMTX_HOST_PORT%/webcam
 echo ffmpeg exited, restarting in 3 seconds...
 timeout /t 3 /nobreak >nul
 goto loop

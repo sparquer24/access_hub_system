@@ -360,7 +360,7 @@ def organization_analytics():
       404:
         description: Organization not found (if organization_id specified)
     """
-    organization_id = request.args.get('organization_id', type=str)
+    organization_id = getattr(request, 'admin_org_id', None) or request.args.get('organization_id', type=str)
     
     # Base queries
     emp_query = db.session.query(func.count(Employee.id))
@@ -432,7 +432,10 @@ def organization_analytics():
     # Legacy visitors
     VisitorDetails = getattr(legacy_models, "VisitorDetails", None)
     visitors_total = 0
-    if VisitorDetails is not None:
+    if organization_id:
+        from ...models import OrganizationVisitor
+        visitors_total = OrganizationVisitor.query.filter_by(organization_id=organization_id).count()
+    elif VisitorDetails is not None:
         try:
             visitor_query = db.session.query(func.count(VisitorDetails.aadhaar_id))
             # Only filter by organization_id if the legacy model has this attribute

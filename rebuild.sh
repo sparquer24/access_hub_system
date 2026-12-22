@@ -9,6 +9,7 @@ echo "======================================================="
 ensure_docker || exit 1
 check_env || exit 1
 set_compose_files
+check_ports || exit 1
 
 SERVICES=(backend frontend qdrant_api camera_manager object_detector face_recognizer)
 echo
@@ -27,4 +28,6 @@ echo
 docker compose "${COMPOSE_FILES[@]}" ps
 echo
 echo "Rebuild complete!"
-echo "Web app: https://localhost  (or http://localhost:3000)"
+plain=$(read_env PLAIN_HTTP_PORT); plain=${plain:-3000}
+server=$(read_env SERVER_NAME)
+echo "Web app: https://${server:-localhost}  (or http://localhost:${plain##*:} on this machine)"

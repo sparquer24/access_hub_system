@@ -501,6 +501,32 @@ class TestFreshness:
         channel.basic_publish.assert_called_once()
         fc.metrics.dropped.assert_not_called()
 
+    def test_crowd_forwards_twenty_faces_and_all_bodies(self, fc):
+        fc, detector, channel = fc
+        faces = [[i * 15, 12, 10, 12] for i in range(20)]
+        bodies = [[i * 15, 0, i * 15 + 14, 100] for i in range(23)]
+        detector.person_model = MagicMock()
+        detector.detect_batch.side_effect = None
+        detector.detect_batch.return_value = [faces]
+        detector.detect_persons_batch.return_value = [bodies]
+        fc.process_batch([self._frame(1, crowd_mode=1, person_evidence=1)])
+        headers = channel.basic_publish.call_args.kwargs['properties'].headers
+        assert json.loads(headers['bboxes']) == faces
+        assert json.loads(headers['person_bboxes']) == bodies
+        assert headers['crowd_mode'] == headers['person_evidence'] == 1
+        assert detector.detect_batch.call_args.kwargs['high_mount']
+
+    def test_person_detector_failure_still_forwards_faces(self, fc):
+        fc, detector, channel = fc
+        detector.person_model = MagicMock()
+        detector.detect_batch.side_effect = None
+        detector.detect_batch.return_value = [[[40, 50, 30, 30]]]
+        detector.detect_persons_batch.side_effect = RuntimeError('unavailable')
+        fc.process_batch([self._frame(1, person_evidence=1)])
+        headers = channel.basic_publish.call_args.kwargs['properties'].headers
+        assert 'person_bboxes' not in headers
+        assert json.loads(headers['bboxes']) == [[40, 50, 30, 30]]
+
     def test_frame_without_ts_is_never_dropped_by_age(self, fc):
         fc, detector, channel = fc
         method, props, body = self._frame(1)
@@ -731,3 +757,37 @@ class TestPersonFaceFiltering:
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         plant_face = [500.0, 300.0, 45.0, 50.0]
         assert cc.FrameConsumer._filter_faces_by_persons(frame, [plant_face], []) == []
+
+
+class TestRecognizerSharding:
+    def test_a_camera_always_maps_to_the_same_shard(self):
+        from utils.sharding import shard_of
+        assert {shard_of("cam-1", 4) for _ in range(50)} == {shard_of("cam-1", 4)}
+
+    def test_cameras_spread_over_all_shards(self):
+        from utils.sharding import shard_of
+        used = {shard_of(f"camera-{i}", 4) for i in range(200)}
+        assert used == {0, 1, 2, 3}
+
+    def test_single_shard_keeps_the_original_queue(self):
+        from utils.sharding import output_queue, output_queues
+        assert output_queue("object_detection", "cam-1", 1) == "object_detection"
+        assert output_queues("object_detection", 1) == ["object_detection"]
+
+    def test_sharded_queue_names_and_declaration_list(self):
+        from utils.sharding import output_queue, output_queues, shard_of
+        assert output_queues("object_detection", 3) == ["object_detection_0", "object_detection_1", "object_detection_2"]
+        assert output_queue("object_detection", "cam-1", 3) == f"object_detection_{shard_of('cam-1', 3)}"
+
+    def test_frames_are_published_to_their_cameras_shard(self, consumer, monkeypatch):
+        import core.consumer as cc
+        from utils.sharding import output_queue
+        monkeypatch.setattr(cc, "RECOGNIZER_SHARDS", 4)
+        fc, (_, __, mock_channel) = consumer
+        for camera in ("cam-a", "cam-b", "cam-c", "cam-d", "cam-e"):
+            props = _make_props(f"{camera}_1.0")
+            props.headers = {**SCHEMA2_HEADERS, "camera_key": camera, "camera_id": camera,
+                             "filenames": f"{camera}_1.0"}
+            fc.process_message(None, _make_method(), props, _make_frame_body())
+            _, kwargs = mock_channel.basic_publish.call_args
+            assert kwargs["routing_key"] == output_queue("object_detection", camera, 4)

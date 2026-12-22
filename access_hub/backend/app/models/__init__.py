@@ -14,6 +14,8 @@ from .camera_log import CameraLog
 from .face_embedding import FaceEmbedding
 from .presence_event import PresenceEvent
 from .attendance import AttendanceRecord
+from .task_session import TaskSession
+from .onboarding import Onboarding, OnboardingFile
 from .leave_request import LeaveRequest
 from .attendance_change_request import AttendanceChangeRequest
 from .audit_log import AuditLog
@@ -29,7 +31,7 @@ from .notification import Notification
 from .push_subscription import PushSubscription
 from .event import (
     EventCategory, Event, EventRegistrationType, EventRegistration,
-    EventParticipant, EventCheckin, EventBranding,
+    EventParticipant, EventCheckin, EventBranding, EventPaymentSettings, EventGatewayPayment,
 )
 from .access import AccessZone, AccessGrant, AccessWatchlist, visit_allowed_zones
 
@@ -46,6 +48,9 @@ __all__ = [
     "FaceEmbedding",
     "PresenceEvent",
     "AttendanceRecord",
+    "TaskSession",
+    "Onboarding",
+    "OnboardingFile",
     "LeaveRequest",
     "AttendanceChangeRequest",
     "AuditLog",
@@ -68,6 +73,8 @@ __all__ = [
     "EventParticipant",
     "EventCheckin",
     "EventBranding",
+    "EventPaymentSettings",
+    "EventGatewayPayment",
     "AccessZone",
     "AccessGrant",
     "AccessWatchlist",

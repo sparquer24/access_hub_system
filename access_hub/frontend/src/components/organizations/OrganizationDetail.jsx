@@ -20,6 +20,7 @@ import OrganizationHelp from './OrganizationHelp';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { visitorService } from '../../services/visitorService';
+import { socketService } from '../../services/socketService';
 import { getOrgModules, hasEmployeeDirectory, hasAlerts, hasPeopleModule, usesCameras } from '../../utils/modules';
 import {
   ArrowLeft, Edit2, Ban, CheckCircle, Building2, Bell, Home, Users, UserRoundCheck, CarFront, Camera, MapPin, ShieldCheck, Radio,
@@ -94,9 +95,16 @@ const OrganizationDetail = ({
       return undefined;
     }
     refreshAlertCount();
+    const onReview = (payload) => {
+      if (payload?.organization_id === id) refreshAlertCount();
+    };
+    socketService.on('alert_handled', onReview);
     const intervalId = setInterval(refreshAlertCount, 30000);
-    return () => clearInterval(intervalId);
-  }, [refreshAlertCount, alertsOn]);
+    return () => {
+      clearInterval(intervalId);
+      socketService.off('alert_handled', onReview);
+    };
+  }, [refreshAlertCount, alertsOn, id]);
 
   // ?alerts=open[&alert=<id>] (from a desktop alert, the bell or its pop-up) opens the
   // Alerts panel on that alert, once the organization has loaded and has alerts; the
@@ -146,7 +154,7 @@ const OrganizationDetail = ({
 
   const tabSubTabConfig = useMemo(() => ({
     employees: {
-      valid: ['list', 'analytics', 'logs', 'records', 'calendar', 'departments', 'shifts'],
+      valid: ['list', 'onboarding', 'analytics', 'logs', 'records', 'calendar', 'departments', 'shifts'],
       default: 'list'
     },
     visitors: {
@@ -260,6 +268,7 @@ const OrganizationDetail = ({
   }, [organization, tabPathSegments, legacyTabParam, activeTabExists, tabConfig, requestedSubTab, activeTab, navigateToTab]);
 
   const handleEdit = () => {
+    if (!isSuperAdmin) return;
     navigate(`${getOrganizationBasePath()}/edit`);
   };
 
@@ -268,7 +277,7 @@ const OrganizationDetail = ({
     Modal.confirm({
       title: disabling ? `Turn off ${organization.name}?` : `Turn ${organization.name} back on?`,
       content: disabling
-        ? 'This organization will be marked Inactive. You can turn it back on at any time.'
+        ? 'This stops access for organization users, cameras and alerts. Settings will be preserved.'
         : 'This organization will be marked Active again.',
       okText: disabling ? 'Yes, turn off' : 'Yes, turn on',
       okButtonProps: disabling ? { danger: true } : undefined,
@@ -296,6 +305,17 @@ const OrganizationDetail = ({
 
   if (!organization) {
     return null;
+  }
+
+  if (!organization.is_active) {
+    return (
+      <section className="mx-auto max-w-xl p-6 text-center">
+        <h1 className="text-xl font-semibold">{organization.name} is inactive</h1>
+        <p className="my-4">Organization access, cameras and alerts are paused.</p>
+        <button className="ah-btn" onClick={() => navigate(backPath)}>Back</button>
+        {isSuperAdmin && <button className="ah-btn ah-btn-primary ml-2" onClick={handleDisable}>Turn on organization</button>}
+      </section>
+    );
   }
 
   const getStatusConfig = (isActive) => ({
@@ -378,7 +398,7 @@ const OrganizationDetail = ({
                   placement="bottomRight"
                   menu={{
                     items: [
-                      { key: 'edit', label: 'Edit organization', icon: <Edit2 className="w-4 h-4" /> },
+                      ...(isSuperAdmin ? [{ key: 'edit', label: 'Edit organization', icon: <Edit2 className="w-4 h-4" /> }] : []),
                       { key: 'help', label: showHelp ? 'Hide help' : 'Help & guide', icon: <HelpCircle className="w-4 h-4" /> },
                       ...(isSuperAdmin
                         ? [{
@@ -418,7 +438,7 @@ const OrganizationDetail = ({
                   <HelpCircle className={`w-5 h-5 ${showHelp ? 'text-brand-600' : 'text-ink-500'}`} />
                 </button>
 
-                <button
+                {isSuperAdmin && <button
                   type="button"
                   className="ah-btn ah-btn-secondary ah-btn-sm"
                   onClick={handleEdit}
@@ -426,7 +446,7 @@ const OrganizationDetail = ({
                 >
                   <Edit2 className="w-4 h-4" />
                   <span>Edit</span>
-                </button>
+                </button>}
 
                 {isSuperAdmin && (
                   <button
@@ -519,7 +539,7 @@ const OrganizationDetail = ({
         tabs={availableTabs}
         navMeta={NAV_META}
         onNavigate={(tabId) => setActiveTab(tabId)}
-        onEdit={handleEdit}
+        onEdit={isSuperAdmin ? handleEdit : undefined}
       />
 
       {/* Desktop Left Navigation + Content (+ Alert panel on the right) */}
@@ -685,6 +705,8 @@ const OrganizationDetail = ({
       {isAlertSidebarOpen && alertsOn && (
         <aside className="fixed right-3 bottom-20 z-40 w-[calc(100vw-1.5rem)] sm:w-96 shadow-2xl lg:sticky lg:right-auto lg:bottom-auto lg:top-20 lg:z-auto lg:shadow-none lg:shrink-0 lg:mr-6 lg:mt-3">
           <OrganizationAlerts
+            key={id}
+            canClean={isSuperAdmin || hasRole('org_admin')}
             organizationId={id}
             activeTab={activeTab}
             showActivityLog={false}

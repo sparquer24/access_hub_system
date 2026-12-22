@@ -3,6 +3,11 @@ import os
 RABBITMQ_HOST = os.getenv('RABBITMQ_HOST', 'rabbitmq')
 RABBITMQ_PORT = int(os.getenv('RABBITMQ_PORT', 5672))
 INPUT_QUEUE = os.getenv('INPUT_QUEUE', 'object_detection')
+# Cameras are split over this many recognizers (the detector's RECOGNIZER_SHARDS must match). Each
+# recognizer replica claims one shard, see core/shard_lease.py. Needs EVENT_GATE_REDIS_URL.
+# 1 = one recognizer reads the whole INPUT_QUEUE.
+RECOGNIZER_SHARDS = max(1, int(os.getenv("RECOGNIZER_SHARDS", 1)))
+SHARD_LEASE_SECONDS = int(os.getenv("SHARD_LEASE_SECONDS", 30))
 STREAM_QUEUE = os.getenv("STREAM_QUEUE", 'live_stream')
 ALERT_QUEUE = os.getenv("ALERT_QUEUE", 'alert_queue')
 
@@ -56,6 +61,11 @@ CAMERA_STATE_REDIS_URL = os.getenv("CAMERA_STATE_REDIS_URL", LIVE_VIEW_REDIS_URL
 ACCESS_HUB_URL = os.getenv("ACCESS_HUB_URL", "http://fullstack-backend:5001")
 # Seconds a published frame stays readable; after that the camera shows as "no signal".
 LIVE_VIEW_FRAME_TTL = int(os.getenv("LIVE_VIEW_FRAME_TTL", 10))
+# Live view frames are shrunk to this width (0 = send the camera's full frame). Every viewer gets
+# each frame through the one backend process: a 960 px frame is ~55 KB, a 1080p one ~300 KB.
+# Boxes are scaled with it. Recognition always uses the full frame.
+LIVE_VIEW_MAX_WIDTH = int(os.getenv("LIVE_VIEW_MAX_WIDTH", 960))
+LIVE_VIEW_JPEG_QUALITY = int(os.getenv("LIVE_VIEW_JPEG_QUALITY", 75))
 # CPU threads per ONNX model (used when there is no GPU, and for GPU pre/post-processing).
 # Idle threads sleep instead of spinning, which otherwise keeps every core busy.
 ORT_THREADS = int(os.getenv("ORT_THREADS", 4))
@@ -129,6 +139,11 @@ SNAPSHOT_JPEG_QUALITY = int(os.getenv("SNAPSHOT_JPEG_QUALITY", 85))
 SNAPSHOT_HOLD_SECONDS = float(os.getenv("SNAPSHOT_HOLD_SECONDS", 3))
 # Annotated frames are saved only for recorded events; keep at most this many files.
 ANNOTATED_MAX_FILES = int(os.getenv("ANNOTATED_MAX_FILES", 5000))
+# Annotated evidence frames are full camera frames. OpenCV's default (95) made them ~390 KB each;
+# 80 is ~205 KB with boxes and labels still sharp. The face crop sent to the web app is separate.
+ANNOTATED_JPEG_QUALITY = int(os.getenv("ANNOTATED_JPEG_QUALITY", 80))
+# Also delete evidence frames older than this many days (0 = only the ANNOTATED_MAX_FILES cap).
+ANNOTATED_MAX_AGE_DAYS = float(os.getenv("ANNOTATED_MAX_AGE_DAYS", 0))
 
 # ── Matching strictness ──────────────────────────────────────────────────────
 # Minimum cosine similarity for a face to count as a match (applied on top of the
@@ -213,11 +228,30 @@ FUSION_MIN_VOTES = int(os.getenv("FUSION_MIN_VOTES", 2))
 # false = one event per EVENT_COOLDOWN_SECONDS while the person stays in view.
 TRACK_EVENT_ONCE = os.getenv("TRACK_EVENT_ONCE", "true").lower() == "true"
 # A track follows a box: a stranger stepping into the spot another stranger just left continues
-# that stranger's track, which has already recorded its alert. A clear face of a decided-unknown
-# track whose embedding resembles the track's earlier faces less than this (cosine; two views of
-# one person typically score 0.4..0.8, two different people about 0..0.2) starts a new track,
-# with its own alert and snapshot. 0 = off.
+# that stranger's track, which has already recorded its alert, and in a crowd two people's boxes
+# swap easily. A clear face on a track not confirmed as anyone (a stranger's, or one still being
+# verified) whose embedding resembles the track's earlier faces less than this (cosine; two views
+# of one person typically score 0.4..0.8, two different people about 0..0.2) starts a new track,
+# with its own votes, alert and snapshot, unless it matched the person the earlier faces matched.
+# 0 = off.
 UNKNOWN_SWAP_SIMILARITY = float(os.getenv("UNKNOWN_SWAP_SIMILARITY", 0.2))
+# ── Crowds ───────────────────────────────────────────────────────────────────
+# A face whose centre is within CROWD_FACE_DISTANCE face widths of another face is crowded:
+# boxes swap between neighbours far more easily there, so its track skips re-checking the face
+# for at most CROWD_RECHECK_SECONDS (instead of RECOGNIZED_SKIP_SECONDS / UNKNOWN_RECHECK_SECONDS),
+# and someone who took a recognised person's place is found within a second. 0 = off.
+CROWD_FACE_DISTANCE = float(os.getenv("CROWD_FACE_DISTANCE", 2.0))
+CROWD_RECHECK_SECONDS = float(os.getenv("CROWD_RECHECK_SECONDS", 1.0))
+# Face work per frame (core/face_budget.py). Aligning, liveness-checking and embedding 20-30
+# faces on a CPU takes over a second per frame: the camera's newer frames are dropped meanwhile,
+# people move several face widths between the frames the tracker sees (and get mixed up), and
+# the live view lags. So each frame checks only as many faces as fit in FACE_BUDGET_MS at the
+# measured cost per face, never fewer than MIN_FACES_PER_FRAME; the others wait for the next
+# frame. Undecided faces go first (longest waiting first), re-checks of decided people after
+# them. A GPU fits far more faces into the same time. 0 = check every face of every frame.
+FACE_BUDGET_MS = float(os.getenv("FACE_BUDGET_MS", 250))
+MIN_FACES_PER_FRAME = int(os.getenv("MIN_FACES_PER_FRAME", 4))
+
 # Recognition counters and stage timings are logged ("[STATS]") this often. 0 = never.
 RECOGNITION_STATS_SECONDS = float(os.getenv("RECOGNITION_STATS_SECONDS", 60))
 

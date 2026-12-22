@@ -123,6 +123,7 @@ const Header = () => {
   // Signed-in users treat the logo as "home" = their workspace
   const logoTarget = user ? getDashboardRoute(user) : '/';
   const roleLabel = (getUserRole(user) || 'User').replaceAll('_', ' ');
+  const ownOrgOnly = ['org admin', 'admin'].includes(roleLabel.toLowerCase());
 
   return (
     <header className="ah-glass sticky top-0 z-50 border-b border-line">
@@ -206,6 +207,7 @@ const Header = () => {
                       <p className="text-sm font-semibold truncate text-fg">{displayName(user)}</p>
                       <p className="text-xs truncate text-fg-subtle">{user.email}</p>
                     </div>
+                    {!ownOrgOnly && <>
                     <Link to="/profile" role="menuitem" className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-fg-muted hover:bg-ink-100 dark:hover:bg-white/5 hover:text-fg transition-colors">
                       <User className="w-4 h-4" /> Profile
                     </Link>
@@ -215,6 +217,7 @@ const Header = () => {
                     <Link to="/settings" role="menuitem" className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-fg-muted hover:bg-ink-100 dark:hover:bg-white/5 hover:text-fg transition-colors">
                       <Settings className="w-4 h-4" /> Settings
                     </Link>
+                    </>}
                     <div className="h-px bg-line my-1" />
                     <button
                       type="button"

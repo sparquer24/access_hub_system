@@ -214,6 +214,9 @@ def assert_org_access(organization_id):
     from ..models import Role
     from .exceptions import ForbiddenError
 
+    from .modules import active_org_id
+    if organization_id and not active_org_id(organization_id):
+        raise ForbiddenError('Organization is inactive or unavailable')
     user = get_current_user() or {}
     role = Role.query.get(user['role_id']) if user.get('role_id') else None
     if role and role.name == 'super_admin':

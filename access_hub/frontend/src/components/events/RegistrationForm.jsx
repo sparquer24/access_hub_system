@@ -8,13 +8,30 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Building2, Check, Plus, Trash2, User, Users } from 'lucide-react';
-import { ID_TYPES, KIND } from './eventUtils';
+import { fmtMoney, ID_TYPES, KIND, priceLabel, quote } from './eventUtils';
 
 const blankPerson = () => ({
   full_name: '', email: '', phone: '', designation: '', organization: '', city: '', id_type: '', id_last4: '',
 });
 
 const KIND_ICON = { INDIVIDUAL: User, GROUP: Users, COMPANY: Building2 };
+
+/** How an organiser-added registration of a paid type is paid. */
+const paymentModes = (isRazorpay) => [
+  { id: 'paid', label: 'Already paid', hint: 'Cash, bank transfer or cheque. Confirmed straight away.' },
+  isRazorpay
+    ? {
+      id: 'upi',
+      label: 'Attendee pays online (Razorpay)',
+      hint: 'Send them the pass link: they pay via UPI QR, card, or netbanking and get confirmed automatically.',
+    }
+    : {
+      id: 'upi',
+      label: 'Attendee pays by UPI',
+      hint: 'Send them the pass link: they pay there and you confirm it.',
+    },
+  { id: 'waived', label: 'Free of charge', hint: 'Guest, sponsor or staff. Confirmed straight away.' },
+];
 
 const placesText = (t) => {
   if (t.available === null || t.available === undefined) return 'Places available';
@@ -61,11 +78,20 @@ const RegistrationForm = ({
     initial?.participants?.length ? initial.participants.map((p) => ({ ...blankPerson(), ...p })) : [blankPerson()],
   );
   const [honeypot, setHoneypot] = useState('');
+  const [payMode, setPayMode] = useState('paid');
+  const [payRef, setPayRef] = useState('');
 
   const type = types.find((t) => t.id === typeId) || null;
   const isGroup = type && type.kind !== 'INDIVIDUAL';
   const minP = type?.min_participants || 1;
   const maxP = type?.max_participants_per_registration || 1;
+  const gstRate = event.payment?.gst_rate ?? 0;
+  const isRazorpay = event.payment?.provider === 'RAZORPAY';
+  const paid = Number(type?.price) > 0;
+  const paymentReady = Boolean(event.payment?.ready);
+  const paymentNotReady = publicForm && paid && event.payment?.ready === false;
+  const askPayMode = paid && !publicForm && !initial; // organiser adding someone to a paid type
+  const totals = paid ? quote(type.price, people.length, gstRate) : null;
 
   // Keep the participant rows within the selected type's limits
   useEffect(() => {
@@ -83,6 +109,7 @@ const RegistrationForm = ({
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (paymentNotReady) return;
     const participants = people.map((p) => {
       const out = { full_name: p.full_name.trim() };
       if (p.id) out.id = p.id;
@@ -98,6 +125,10 @@ const RegistrationForm = ({
     const payload = { registration_type_id: typeId, participants };
     if (isGroup) Object.assign(payload, Object.fromEntries(Object.entries(company).map(([k, v]) => [k, v.trim()])));
     if (publicForm) payload.website = honeypot;
+    if (askPayMode) {
+      payload.payment_mode = payMode;
+      payload.payment_reference = payMode === 'upi' ? '' : payRef.trim();
+    }
     onSubmit(payload);
   };
 
@@ -203,6 +234,11 @@ const RegistrationForm = ({
                       <span className={`font-semibold ${selected ? 'text-brand-700' : 'text-fg'}`}>{t.name}</span>
                       {selected && <Check className="h-4 w-4 text-brand-600" aria-hidden="true" />}
                     </span>
+                    {(Number(t.price) > 0 || types.some((x) => Number(x.price) > 0)) && (
+                      <span className="mt-0.5 block text-sm font-semibold text-fg">
+                        {priceLabel(t.price, gstRate)}{Number(t.price) > 0 && t.kind !== 'INDIVIDUAL' ? ' per person' : ''}
+                      </span>
+                    )}
                     <span className="mt-0.5 block text-xs text-fg-subtle">
                       {[
                         KIND[t.kind]?.label !== t.name && KIND[t.kind]?.label,
@@ -326,13 +362,105 @@ const RegistrationForm = ({
         </div>
       )}
 
+      {totals && (
+        <div className="rounded-xl border border-line bg-surface-muted/50 p-4 text-sm" aria-live="polite">
+          <dl className="space-y-1.5">
+            <div className="flex justify-between gap-3 text-fg-muted">
+              <dt>{fmtMoney(type.price)} × {people.length} {people.length === 1 ? 'person' : 'people'}</dt>
+              <dd className="tabular">{fmtMoney(totals.fee)}</dd>
+            </div>
+            {gstRate > 0 && (
+              <div className="flex justify-between gap-3 text-fg-muted">
+                <dt>GST {gstRate}%</dt>
+                <dd className="tabular">{fmtMoney(totals.tax)}</dd>
+              </div>
+            )}
+            <div className="flex justify-between gap-3 border-t border-line pt-1.5 text-base font-semibold text-fg">
+              <dt>Total</dt>
+              <dd className="tabular">{fmtMoney(totals.total)}</dd>
+            </div>
+          </dl>
+          {publicForm && (
+            <p className="mt-2 text-xs text-fg-subtle">
+              {isRazorpay
+                ? 'You pay online on the next step (UPI QR, cards, or netbanking). Your QR pass is issued automatically once payment succeeds.'
+                : 'You pay by UPI on the next step. Your QR pass is issued once the organiser confirms the payment.'}
+            </p>
+          )}
+        </div>
+      )}
+
+      {paymentNotReady && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <span>
+            {isRazorpay
+              ? 'Online payment is not configured for this event yet. Please contact the organiser.'
+              : 'Online UPI payment is not configured for this event yet. Please contact the organiser.'}
+          </span>
+        </div>
+      )}
+
+      {askPayMode && (
+        <fieldset>
+          <legend className="text-[1.0714rem] font-semibold text-fg mb-3">Payment</legend>
+          <div role="radiogroup" className="space-y-2">
+            {paymentModes(isRazorpay).map((m) => {
+              const modeDisabled = m.id === 'upi' && !paymentReady;
+              return (
+                <label
+                  key={m.id}
+                  className={`flex items-start gap-3 rounded-xl border p-3 ${
+                    modeDisabled
+                      ? 'cursor-not-allowed border-line bg-surface-muted/50 opacity-60'
+                      : payMode === m.id
+                        ? 'cursor-pointer border-brand-500 bg-brand-50'
+                        : 'cursor-pointer border-line'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="payment_mode"
+                    className="mt-1 accent-brand-600"
+                    disabled={modeDisabled}
+                    checked={payMode === m.id}
+                    onChange={() => setPayMode(m.id)}
+                  />
+                  <span>
+                    <span className="block text-sm font-semibold text-fg">{m.label}</span>
+                    <span className="block text-xs text-fg-subtle">
+                      {modeDisabled
+                        ? (isRazorpay
+                          ? 'Set up Razorpay under Payments before sending online payment links.'
+                          : 'Set up your UPI ID under Payments before sending UPI payment links.')
+                        : m.hint}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          {payMode !== 'upi' && (
+            <div className="mt-3">
+              <label className="ah-label" htmlFor="payment_reference">
+                {payMode === 'paid' ? 'Receipt or transfer reference' : 'Reason'}
+                <span className="ml-1.5 text-xs font-normal text-fg-subtle">Optional</span>
+              </label>
+              {input({ id: 'payment_reference', value: payRef, maxLength: 64, onChange: (e) => setPayRef(e.target.value),
+                placeholder: payMode === 'paid' ? 'e.g. NEFT 778812 or receipt 15' : 'e.g. Sponsor guest' })}
+            </div>
+          )}
+          <FieldError text={err('payment_mode')} />
+        </fieldset>
+      )}
+
       <div className="flex flex-col-reverse gap-2 border-t border-line pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
         {onCancel && (
           <button type="button" onClick={onCancel} className="ah-btn ah-btn-md ah-btn-ghost w-full sm:w-auto" disabled={submitting}>Cancel</button>
         )}
-        <button type="submit" className={`ah-btn ah-btn-primary px-6 ${publicForm ? 'ah-btn-lg w-full sm:w-auto' : 'ah-btn-md w-full sm:w-auto'}`} disabled={submitting || !type}>
+        <button type="submit" className={`ah-btn ah-btn-primary px-6 ${publicForm ? 'ah-btn-lg w-full sm:w-auto' : 'ah-btn-md w-full sm:w-auto'}`} disabled={submitting || !type || paymentNotReady}>
           {submitting && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
-          {submitLabel}
+          {publicForm && paid ? 'Continue to payment' : submitLabel}
         </button>
       </div>
     </form>

@@ -15,6 +15,10 @@ if errorlevel 1 (
 
 call "%~dp0tools\compose_files.bat"
 
+rem .env is the only source of settings. docker compose prefers a value left in this terminal
+rem by an earlier session (e.g. a stale POSTGRES_HOST_PORT) over .env, so forget those first.
+for /f "usebackq eol=# tokens=1 delims==" %%a in (".env") do set "%%a="
+
 docker compose %COMPOSE_FILES% up -d --remove-orphans
 
 if %ERRORLEVEL% NEQ 0 (

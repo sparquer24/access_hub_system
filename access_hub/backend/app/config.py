@@ -2,7 +2,38 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, field_validator
 from typing import Optional
+from pathlib import Path
+from urllib.parse import quote
 import os
+
+from dotenv import dotenv_values
+
+
+def _project_env_file():
+    """
+    The project's one .env, next to docker-compose.yml. None inside a container:
+    docker compose passes every setting as an environment variable there.
+    """
+    for folder in Path(__file__).resolve().parents:
+        if (folder / "docker-compose.yml").is_file():
+            env_file = folder / ".env"
+            return str(env_file) if env_file.is_file() else None
+    return None
+
+
+PROJECT_ENV_FILE = _project_env_file()
+
+
+def _local_db_url() -> str:
+    """Run outside Docker: the database container on this machine, from POSTGRES_* in .env."""
+    values = {**(dotenv_values(PROJECT_ENV_FILE) if PROJECT_ENV_FILE else {}), **os.environ}
+    password = values.get("POSTGRES_PASSWORD")
+    if not password:
+        return ""
+    user = values.get("POSTGRES_USER") or "admin"
+    database = values.get("POSTGRES_DB") or "access_hub"
+    port = (values.get("POSTGRES_HOST_PORT") or "5433").strip()
+    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@localhost:{port}/{database}"
 
 
 def _build_db_url() -> str:
@@ -22,7 +53,7 @@ def _build_db_url() -> str:
 
 class Settings(BaseSettings):
     # Database
-    db_url: str = Field(..., validation_alias="DATABASE_URL")
+    db_url: str = Field(default_factory=_local_db_url, validation_alias="DATABASE_URL", validate_default=True)
     
     # JWT
     jwt_secret_key: str = Field(..., env=["JWT_SECRET_KEY", "jwt_secret_key"])
@@ -52,6 +83,18 @@ class Settings(BaseSettings):
     # Swagger
     swagger_host: Optional[str] = Field("localhost:5001", env=["SWAGGER_HOST"])
 
+    # Event payment gateway (optional .env fallback for Razorpay)
+    razorpay_key_id: Optional[str] = Field(None, env=["RAZORPAY_KEY_ID"])
+    razorpay_key_secret: Optional[str] = Field(None, env=["RAZORPAY_KEY_SECRET"])
+    razorpay_webhook_secret: Optional[str] = Field(None, env=["RAZORPAY_WEBHOOK_SECRET"])
+
+
+    @field_validator("db_url")
+    @classmethod
+    def validate_db_url(cls, value):
+        if not (value or "").strip():
+            raise ValueError("DATABASE_URL is not set (or POSTGRES_PASSWORD in the project .env)")
+        return value
 
     @field_validator("environment")
     @classmethod
@@ -85,7 +128,7 @@ class Settings(BaseSettings):
         return value
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ENV_FILE,
         env_file_encoding="utf-8",
         extra="allow",  # Allow extra fields in .env file that aren't defined in the model
         case_sensitive=False  # Make environment variable names case-insensitive
@@ -105,7 +148,14 @@ class Config:
     # failing the next request. search_path is a Postgres-only connect option.
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,
-        **({"connect_args": {"options": "-csearch_path=public"}}
+        **({"connect_args": {"options": "-csearch_path=public"},
+            # gunicorn runs 64 request threads (gunicorn.conf.py). SQLAlchemy's default pool is 5 + 10,
+            # so a burst of camera events queued for a connection and then failed after the timeout.
+            # Postgres allows 100 connections; keep this plus celery below that.
+            "pool_size": int(os.getenv("DB_POOL_SIZE", 20)),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", 20)),
+            "pool_timeout": int(os.getenv("DB_POOL_TIMEOUT", 30)),
+            "pool_recycle": int(os.getenv("DB_POOL_RECYCLE", 1800))}
            if settings.db_url.startswith("postgres") else {}),
     }
     

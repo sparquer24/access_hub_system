@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { message } from 'antd';
-import { Building2, CalendarDays, Mail, RefreshCw, Search, Settings, Smartphone, User, ChevronLeft } from 'lucide-react';
+import { Building2, CalendarDays, Mail, RefreshCw, Search, Smartphone, User, ChevronLeft } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 
 const VisitorsList = () => {

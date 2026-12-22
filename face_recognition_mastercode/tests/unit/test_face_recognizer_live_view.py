@@ -110,6 +110,30 @@ class TestLiveViewPublisher:
         assert (meta["width"], meta["height"]) == (640, 480)
         assert len(meta["faces"]) == 2
 
+    def test_large_frame_is_shrunk_and_boxes_scale_with_it(self):
+        r = FakeRedis()
+        big = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        bboxes = [[960, 540, 200, 300]]  # centre x, centre y, w, h
+        results = [{"bbox": bboxes[0], "status": "recognized", "employee_id": "emp-1", "body_box": [800, 300, 1100, 1000]}]
+        fake_cv2 = MagicMock()
+        fake_cv2.resize.side_effect = lambda img, size, **kw: np.zeros((size[1], size[0], 3), dtype=np.uint8)
+        fake_cv2.imencode.return_value = (True, np.frombuffer(b"small-jpeg", dtype=np.uint8))
+        with patch.object(live_view, "cv2", fake_cv2), patch.object(live_view, "LIVE_VIEW_MAX_WIDTH", 960):
+            LiveViewPublisher(r).publish(META, b"original-1080p", "jpeg", big, bboxes, results)
+
+        assert r.store["live:frame:cam-uuid"][0] == b"small-jpeg"
+        meta = json.loads(r.store["live:meta:cam-uuid"][0])
+        assert (meta["width"], meta["height"]) == (960, 540)
+        face = meta["faces"][0]
+        assert face["box"] == [430, 195, 530, 345]       # (860,390,1060,690) / 2
+        assert face["body_box"] == [400, 150, 550, 500]  # (800,300,1100,1000) / 2
+
+    def test_frame_within_the_limit_is_passed_through_untouched(self):
+        r = FakeRedis()
+        with patch.object(live_view, "LIVE_VIEW_MAX_WIDTH", 960):
+            LiveViewPublisher(r).publish(META, b"jpeg-bytes", "jpeg", IMAGE, BBOXES, _results())
+        assert r.store["live:frame:cam-uuid"][0] == b"jpeg-bytes"
+
     def test_nothing_published_when_nobody_watches(self):
         r = FakeRedis(watched=False)
         LiveViewPublisher(r).publish(META, b"jpeg", "jpeg", IMAGE, BBOXES, _results())

@@ -1,7 +1,8 @@
 # Access Hub: web app, backend and face-recognition pipeline.
 # All secrets and site-specific values come from .env (copy .env.example).
 # nginx (the frontend service) is the only public entry point; other ports are
-# published on BIND_ADDRESS (127.0.0.1 by default) for local tools only.
+# published on BIND_ADDRESS (127.0.0.1 by default) for local tools only. Every host port
+# can be changed in .env (*_PORT); start.sh checks that they are free first.
 
 x-rabbitmq-auth: &rabbitmq-auth
   RABBITMQ_HOST: rabbitmq
@@ -20,20 +21,20 @@ services:
   # ---------------------------------------------------------------------------
   # Infrastructure
   # ---------------------------------------------------------------------------
-  postgres:
+  accesshub-db:
     image: postgres:15
-    container_name: postgres
+    container_name: accesshub-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-access_hub}
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5432:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5433}:5432"   # host side only; containers use accesshub-db:5432
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - accesshub_postgres_data:/var/lib/postgresql/data
       - ./access_hub/postgres-init:/docker-entrypoint-initdb.d
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
@@ -41,18 +42,19 @@ services:
       timeout: 5s
       retries: 10
 
-  # pg_dump into ./backups every BACKUP_INTERVAL_HOURS: one file per weekday and one
-  # per month, overwritten in rotation. Restore:
-  #   docker compose exec -T postgres pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
+  # pg_dump into ./backups every BACKUP_INTERVAL_HOURS: dated daily dumps retained
+  # for BACKUP_RETENTION_DAYS (default 14) plus a monthly dump. Restore:
+  #   docker compose exec -T accesshub-db pg_restore -U <user> -d <db> --clean --if-exists < backups/<file>.dump
   db_backup:
     image: postgres:15
-    container_name: db_backup
+    container_name: accesshub-db-backup
     environment:
-      PGHOST: postgres
+      PGHOST: accesshub-db
       PGUSER: ${POSTGRES_USER:-admin}
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       PGDATABASE: ${POSTGRES_DB:-access_hub}
       BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
     volumes:
       - ./backups:/backups
     entrypoint: ["sh", "-c"]
@@ -60,30 +62,33 @@ services:
       - |
         while true; do
           tmp=/backups/.$${PGDATABASE}.in-progress
-          day=/backups/$${PGDATABASE}_$$(date -u +%a).dump
+          day=/backups/$${PGDATABASE}_$$(date -u +%Y-%m-%d).dump
           month=/backups/$${PGDATABASE}_month_$$(date -u +%m).dump
-          if pg_dump -Fc -f "$$tmp" && cp "$$tmp" "$$month" && mv "$$tmp" "$$day"; then
+          keep_days=$$(( BACKUP_RETENTION_DAYS > 0 ? BACKUP_RETENTION_DAYS - 1 : 0 ))
+          if pg_dump -Fc -f "$$tmp" && pg_restore -l "$$tmp" >/dev/null && cp "$$tmp" "$$month" && mv "$$tmp" "$$day"; then
+            find /backups -maxdepth 1 -type f -name "$${PGDATABASE}_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump" -mtime +$$keep_days -delete
             echo "$$(date -u) backup ok: $$day and $$month ($$(du -h "$$day" | cut -f1))"
           else
+            rm -f "$$tmp"
             echo "$$(date -u) BACKUP FAILED"
           fi
           sleep $$(( BACKUP_INTERVAL_HOURS * 3600 ))
         done
     depends_on:
-      postgres:
+      accesshub-db:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
   redis:
     image: redis:7
-    container_name: redis
+    container_name: accesshub-redis
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:6379:6379"
+      - "${BIND_ADDRESS:-127.0.0.1}:${REDIS_HOST_PORT:-6379}:6379"
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -93,21 +98,22 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: rabbitmq
+    container_name: accesshub-rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
-      # CLI tools (incl. the healthcheck) start their own Erlang VM; 2 schedulers is plenty.
+      # Limit the schedulers used by RabbitMQ CLI tools.
       RABBITMQ_CTL_ERL_ARGS: "+S 2:2"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5672:5672"     # AMQP
-      - "${BIND_ADDRESS:-127.0.0.1}:15672:15672"   # management UI
+      - "${BIND_ADDRESS:-127.0.0.1}:${RABBITMQ_HOST_PORT:-5672}:5672"       # AMQP
+      - "${BIND_ADDRESS:-127.0.0.1}:${RABBITMQ_UI_HOST_PORT:-15672}:15672"  # management UI
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
-      # Each check starts a CLI VM, so check often only while starting up.
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Wait for AMQP and the policies API. Running the Erlang CLI as root
+      # during first boot can create .erlang.cookie before the broker does.
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/5672; exec 4<>/dev/tcp/127.0.0.1/15672"]
       start_period: 120s
       start_interval: 3s
       interval: 30s
@@ -116,13 +122,13 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.20.0   # pinned: an upgrade migrates the face database
-    container_name: qdrant
+    container_name: accesshub-qdrant
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:6333:6333"
+      - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}:6333"
     volumes:
       - qdrant_data:/qdrant/storage
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       # No curl in the image; bash /dev/tcp calls /readyz
@@ -135,11 +141,11 @@ services:
   # register the camera in the app as rtsp://mediamtx:8554/webcam)
   mediamtx:
     image: bluenviron/mediamtx:1.9.3
-    container_name: mediamtx
+    container_name: accesshub-mediamtx
     ports:
-      - "127.0.0.1:8554:8554"
+      - "127.0.0.1:${MEDIAMTX_HOST_PORT:-8554}:8554"
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
   qdrant_api:
@@ -155,12 +161,12 @@ services:
       QDRANT_SCORE_THRESHOLD: "${QDRANT_SCORE_THRESHOLD:-0.45}"
       DUPLICATE_THRESHOLD: "${DUPLICATE_THRESHOLD:-0.45}"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_API_HOST_PORT:-8000}:8000"
     depends_on:
       qdrant:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]
@@ -175,7 +181,7 @@ services:
     build:
       context: ./access_hub/backend
       dockerfile: Dockerfile
-    container_name: fullstack-backend
+    container_name: accesshub-backend
     # Migrations run before serving (the backend owns the shared schema)
     command: sh -c "flask db upgrade && gunicorn -c gunicorn.conf.py wsgi:app"
     environment:
@@ -184,8 +190,18 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-dev}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-access_hub}
-      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-access_hub}
+      ONBOARDING_SMTP_HOST: ${ONBOARDING_SMTP_HOST:-}
+      ONBOARDING_SMTP_PORT: ${ONBOARDING_SMTP_PORT:-587}
+      ONBOARDING_SMTP_USER: ${ONBOARDING_SMTP_USER:-}
+      ONBOARDING_SMTP_PASSWORD: ${ONBOARDING_SMTP_PASSWORD:-}
+      ONBOARDING_SMTP_FROM: ${ONBOARDING_SMTP_FROM:-}
+      # Employee onboarding data is deleted after these many days (0 = keep): invitations that were never
+      # finished (after the link expired), and, after approval, documents + answers and attendance face photos
+      ONBOARDING_ABANDONED_DAYS: "${ONBOARDING_ABANDONED_DAYS:-30}"
+      ONBOARDING_DOCUMENT_DAYS: "${ONBOARDING_DOCUMENT_DAYS:-90}"
+      ONBOARDING_FACE_DAYS: "${ONBOARDING_FACE_DAYS:-90}"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@accesshub-db:5432/${POSTGRES_DB:-access_hub}
+      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@accesshub-db:5432/${POSTGRES_DB:-access_hub}
       REDIS_URL: redis://redis:6379/0
       QDRANT_API_URL: http://access_hub-qdrant_api-1:8000
       FASTAPI_EMBEDDING_URL: http://access_hub-qdrant_api-1:8000/embedding
@@ -194,6 +210,17 @@ services:
       LIVE_VIEW_REDIS_URL: redis://redis:6379/2
       CAMERA_STATE_REDIS_URL: redis://redis:6379/2
       CAMERA_LOG_RETENTION_DAYS: "${CAMERA_LOG_RETENTION_DAYS:-30}"
+      # Event snapshots (photos) are deleted after this many days; 0 keeps them forever
+      SNAPSHOT_RETENTION_DAYS: "${SNAPSHOT_RETENTION_DAYS:-0}"
+      SNAPSHOT_FORMAT: "${SNAPSHOT_FORMAT:-webp}"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-20}"
+      DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-20}"
+      # gunicorn workers. 1 = today's behaviour. More workers share Socket.IO events through Redis
+      # (db 3) and elect one leader for the alert bridge and the background sweeps. Each worker
+      # keeps its own database pool: keep workers x (DB_POOL_SIZE + DB_MAX_OVERFLOW) below
+      # Postgres max_connections (100 by default).
+      GUNICORN_WORKERS: "${BACKEND_WORKERS:-1}"
+      SOCKETIO_REDIS_URL: redis://redis:6379/3
       # Browser origins: local/LAN, SERVER_NAME and DOCS_SERVER_NAME always, plus
       # CORS_ORIGINS (comma-separated)
       SERVER_NAME: "${SERVER_NAME:-localhost}"
@@ -206,22 +233,28 @@ services:
       VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
       VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
       VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
+      # Event payments via Razorpay: fallback keys for organisations that set none of their own
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID:-}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET:-}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET:-}"
+      # Backup check of open online payments with Razorpay, in seconds (0 = off)
+      EVENT_PAYMENT_SYNC_SECONDS: "${EVENT_PAYMENT_SYNC_SECONDS:-120}"
       # Used only by `manage.py seed-all` when it creates logins / demo cameras
       SEED_SUPERADMIN_PASSWORD: "${SEED_SUPERADMIN_PASSWORD:-}"
       SEED_USER_PASSWORD: "${SEED_USER_PASSWORD:-}"
       RTSP_STREAM_ENTRY: "${RTSP_STREAM_ENTRY:-}"
       RTSP_STREAM_EXIT: "${RTSP_STREAM_EXIT:-}"
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5001:5001"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_HOST_PORT:-5001}:5001"
     depends_on:
-      postgres:
+      accesshub-db:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
       qdrant_api:
-        condition: service_started
+        condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health', timeout=5)"]
@@ -238,7 +271,7 @@ services:
       dockerfile: Dockerfile
       args:
         REACT_APP_API_BASE_URL: ${REACT_APP_API_BASE_URL:-}
-    container_name: fullstack-frontend
+    container_name: accesshub-frontend
     environment:
       SERVER_NAME: ${SERVER_NAME:-localhost}
       # Own hosts for the API and Swagger (empty = served from SERVER_NAME)
@@ -255,9 +288,10 @@ services:
       - ./access_hub/certbot/conf:/etc/letsencrypt:ro
       - ./access_hub/certbot/www:/var/www/certbot:ro
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
@@ -269,11 +303,13 @@ services:
   # see README.md "HTTPS certificate".
   certbot:
     image: certbot/certbot:v2.11.0
-    container_name: certbot
+    container_name: accesshub-certbot
     volumes:
       - ./access_hub/certbot/conf:/etc/letsencrypt
       - ./access_hub/certbot/www:/var/www/certbot
     entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done"]
+    networks:
+      - accesshub_net
     restart: unless-stopped
 
   # Legacy standalone registration worker. Opt-in:
@@ -282,7 +318,7 @@ services:
     build:
       context: ./face_recognition_mastercode/registration
       dockerfile: Dockerfile
-    container_name: registration_celery
+    container_name: accesshub-celery
     command: celery -A main.celery worker --loglevel=info
     profiles: ["legacy-registration"]
     environment:
@@ -290,19 +326,19 @@ services:
       AUTO_CREATE_TABLES: "false"
       REDIS_HOST: redis
       REDIS_PORT: "6379"
-      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-access_hub}
+      POSTGRES_DB_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@accesshub-db:5432/${POSTGRES_DB:-access_hub}
       QDRANT_API_URL: http://access_hub-qdrant_api-1:8000/embedding
     depends_on:
       redis:
         condition: service_started
-      postgres:
+      accesshub-db:
         condition: service_healthy
       qdrant_api:
         condition: service_started
       backend:
         condition: service_started
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
@@ -316,7 +352,7 @@ services:
   # services' MAX_FRAME_AGE_SECONDS. RabbitMQ has no volume, so this is re-applied on start.
   rabbitmq_policies:
     image: curlimages/curl:8.10.1
-    container_name: rabbitmq_policies
+    container_name: accesshub-rabbitmq-policies
     command:
       - --retry
       - "10"
@@ -332,12 +368,12 @@ services:
       - "content-type: application/json"
       - http://rabbitmq:15672/api/policies/%2F/live-frames
       - -d
-      - '{"pattern": "^(frames_queue|object_detection)$$", "apply-to": "queues", "priority": 0, "definition": {"max-length": ${FRAME_QUEUE_MAX_LENGTH:-30}, "message-ttl": ${FRAME_QUEUE_TTL_MS:-1500}, "overflow": "drop-head"}}'
+      - '{"pattern": "^(frames_queue|object_detection(_[0-9]+)?)$$", "apply-to": "queues", "priority": 0, "definition": {"max-length": ${FRAME_QUEUE_MAX_LENGTH:-30}, "message-ttl": ${FRAME_QUEUE_TTL_MS:-1500}, "overflow": "drop-head"}}'
     depends_on:
       rabbitmq:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: "no"
 
   # One frame-extractor process per enabled camera, for every organization.
@@ -346,7 +382,7 @@ services:
     build:
       context: ./face_recognition_mastercode
       dockerfile: frame-extractor/Dockerfile
-    container_name: camera_manager
+    container_name: accesshub-camera-manager
     command: ["python3", "manager.py"]
     stop_grace_period: 30s
     environment:
@@ -365,6 +401,8 @@ services:
       MOTION_HOLD_SECONDS: "${MOTION_HOLD_SECONDS:-2}"
       # Optional comma-separated organization ids: run only these organizations' cameras
       CAMERA_ORGANIZATION_IDS: "${CAMERA_ORGANIZATION_IDS:-}"
+      # Cameras that appear together start this many seconds apart (150 cameras = ~40 s)
+      CAMERA_START_STAGGER_SECONDS: "${CAMERA_START_STAGGER_SECONDS:-0.25}"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -373,13 +411,15 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
   object_detector:
     build:
       context: ./face_recognition_mastercode
       dockerfile: object-detector/Dockerfile
+      args:
+        BASE_IMAGE: ${DETECTOR_BASE_IMAGE:-python:3.10-slim}
     deploy:
       replicas: ${DETECTOR_REPLICAS:-1}
       resources:
@@ -392,6 +432,9 @@ services:
       <<: *rabbitmq-auth
       INPUT_QUEUE: frames_queue
       OUTPUT_QUEUE: object_detection
+      # Split cameras over this many recognizers (object_detection_0, _1, ...). Must equal the
+      # face_recognizer's value. 1 = one shared object_detection queue.
+      RECOGNIZER_SHARDS: "${RECOGNIZER_SHARDS:-1}"
       MODEL_PATH: face_detector.pt
       FACE_DETECT_CONF: "${FACE_DETECT_CONF:-0.4}"
       PERSON_DETECTOR_ENABLED: "${PERSON_DETECTOR_ENABLED:-auto}"
@@ -411,13 +454,15 @@ services:
       rabbitmq:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
   face_recognizer:
     build:
       context: ./face_recognition_mastercode
       dockerfile: face-recognizer/Dockerfile
+      args:
+        BASE_IMAGE: ${RECOGNIZER_BASE_IMAGE:-python:3.10-slim}
     deploy:
       replicas: ${RECOGNIZER_REPLICAS:-1}
       resources:
@@ -429,6 +474,11 @@ services:
     environment:
       <<: [*rabbitmq-auth, *backend-client]
       INPUT_QUEUE: object_detection
+      # With RECOGNIZER_SHARDS=N (N > 1) set RECOGNIZER_REPLICAS to N or more: each replica claims one
+      # shard (a camera's frames always reach the same replica, which keeps tracking intact) and any
+      # extra replica waits as a standby. Same value as the object_detector's.
+      RECOGNIZER_SHARDS: "${RECOGNIZER_SHARDS:-1}"
+      SHARD_LEASE_SECONDS: "${SHARD_LEASE_SECONDS:-30}"
       STREAM_QUEUE: live_stream
       QDRANT_API_URL: http://access_hub-qdrant_api-1:8000/retrieval/single
       QDRANT_API_URL_AMS: http://access_hub-qdrant_api-1:8000/retrieval/single
@@ -473,6 +523,12 @@ services:
       FUSION_MIN_VOTES: "${FUSION_MIN_VOTES:-2}"
       TRACK_EVENT_ONCE: "${TRACK_EVENT_ONCE:-true}"
       UNKNOWN_SWAP_SIMILARITY: "${UNKNOWN_SWAP_SIMILARITY:-0.2}"
+      # Crowds: faces within CROWD_FACE_DISTANCE face widths of another face are re-checked every
+      # CROWD_RECHECK_SECONDS; each frame checks as many faces as fit in FACE_BUDGET_MS (0 = all)
+      CROWD_FACE_DISTANCE: "${CROWD_FACE_DISTANCE:-2.0}"
+      CROWD_RECHECK_SECONDS: "${CROWD_RECHECK_SECONDS:-1.0}"
+      FACE_BUDGET_MS: "${FACE_BUDGET_MS:-250}"
+      MIN_FACES_PER_FRAME: "${MIN_FACES_PER_FRAME:-4}"
       RECOGNITION_STATS_SECONDS: "${RECOGNITION_STATS_SECONDS:-60}"
       MAX_YAW_RATIO: "${MAX_YAW_RATIO:-0.60}"
       MIN_PITCH_RATIO: "${MIN_PITCH_RATIO:-0.15}"
@@ -482,6 +538,11 @@ services:
       SNAPSHOT_MAX_SIDE: "${SNAPSHOT_MAX_SIDE:-640}"
       SNAPSHOT_JPEG_QUALITY: "${SNAPSHOT_JPEG_QUALITY:-85}"
       SNAPSHOT_HOLD_SECONDS: "${SNAPSHOT_HOLD_SECONDS:-3}"
+      # Live view is sent to browsers shrunk to this width; annotated evidence frames use this JPEG quality
+      LIVE_VIEW_MAX_WIDTH: "${LIVE_VIEW_MAX_WIDTH:-960}"
+      LIVE_VIEW_JPEG_QUALITY: "${LIVE_VIEW_JPEG_QUALITY:-75}"
+      ANNOTATED_JPEG_QUALITY: "${ANNOTATED_JPEG_QUALITY:-80}"
+      ANNOTATED_MAX_AGE_DAYS: "${ANNOTATED_MAX_AGE_DAYS:-0}"
       # Re-identification of recently confirmed people (0 = off)
       REID_MEMORY_SECONDS: "${REID_MEMORY_SECONDS:-900}"
       REID_MATCH_THRESHOLD: "${REID_MATCH_THRESHOLD:-0.5}"
@@ -501,13 +562,14 @@ services:
       qdrant_api:
         condition: service_healthy
     networks:
-      - core_net
+      - accesshub_net
     restart: unless-stopped
 
 volumes:
-  pgdata:
+  accesshub_postgres_data:
+    name: accesshub_postgres_data
   qdrant_data:
 
 networks:
-  core_net:
-    name: core_net
+  accesshub_net:
+    name: accesshub_net

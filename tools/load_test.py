@@ -12,7 +12,7 @@ What it does NOT simulate: RTSP decoding in camera_manager (~0.2-0.4 core per 10
 measured separately on real cameras).
 
 Run inside the compose network (needs pika), e.g.:
-  docker run --rm --network core_net -v "<repo>/tools:/tools" -v "<frames dir>:/frames" \
+  docker run --rm --network accesshub_net -v "<repo>/tools:/tools" -v "<frames dir>:/frames" \
       access_hub_full_software-object_detector python /tools/load_test.py --cameras 3 --duration 90
 """
 import argparse

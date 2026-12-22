@@ -58,7 +58,7 @@ def _auth(token):
 # ── stream URL checks ───────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("url", [
-    "rtsp://redis:6379/x", "rtsp://postgres:5432/x", "rtsp://backend:5001/x", "rtsp://localhost/x",
+    "rtsp://redis:6379/x", "rtsp://postgres:5432/x", "rtsp://accesshub-db:5432/x", "rtsp://backend:5001/x", "rtsp://localhost/x",
     "rtsp://127.0.0.1:554/x", "rtsp://169.254.169.254/latest", "rtsp://[::1]/x", "rtsp://0.0.0.0/x",
     "rtsp://2130706433/x", "rtsp://host.docker.internal/x", "rtsp://user:pw@REDIS./x",
 ])
@@ -162,6 +162,26 @@ def test_internal_api_accepts_service_key(client, world):
     res = client.get("/api/internal/cameras/active", headers={"X-Service-Key": "test-service-key"})
     assert res.status_code == 200
     assert res.get_json()["data"][0]["source_url"].startswith("rtsp://admin:secret@")
+
+
+def test_internal_camera_list_can_be_limited_to_some_organizations(client, world):
+    loc2 = Location(organization_id=world["org2"], name="Gate 2", location_type="BOTH")
+    db.session.add(loc2)
+    db.session.flush()
+    db.session.add(Camera(organization_id=world["org2"], location_id=loc2.id, name="Second Org Gate",
+                          camera_type="CCTV", source_type="RTSP_STREAM", source_url="rtsp://10.0.0.9/live"))
+    db.session.commit()
+    headers = {"X-Service-Key": "test-service-key"}
+
+    def ids(query):
+        res = client.get(f"/api/internal/cameras/active{query}", headers=headers)
+        assert res.status_code == 200
+        return {c["organization_id"] for c in res.get_json()["data"]}
+
+    assert ids("") == {world["org1"], world["org2"]}
+    assert ids(f"?organization_ids={world['org2']}") == {world["org2"]}
+    assert ids(f"?organization_ids={world['org1']},{world['org2']}") == {world["org1"], world["org2"]}
+    assert ids("?organization_ids=nobody") == set()
 
 
 # ── Socket.IO organization rooms ────────────────────────────────────────────

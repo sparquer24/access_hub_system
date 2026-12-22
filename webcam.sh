@@ -36,14 +36,17 @@ fi
 echo $$ >"$WEBCAM_PID_FILE"
 trap 'rm -f "$WEBCAM_PID_FILE"; exit 0' INT TERM
 
-echo "Streaming webcam $device to rtsp://localhost:8554/webcam"
+mediamtx_port=$(read_env MEDIAMTX_HOST_PORT)
+mediamtx_port=${mediamtx_port:-8554}
+
+echo "Streaming webcam $device to rtsp://localhost:${mediamtx_port}/webcam"
 echo "Press Ctrl+C to stop the webcam."
 
 while true; do
     ffmpeg -hide_banner -loglevel warning \
         -f v4l2 -framerate 30 -video_size 1280x720 -i "$device" \
         -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -pix_fmt yuv420p -g 30 \
-        -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/webcam
+        -f rtsp -rtsp_transport tcp "rtsp://127.0.0.1:${mediamtx_port}/webcam"
     echo "ffmpeg exited, restarting in 3 seconds..."
     sleep 3
 done

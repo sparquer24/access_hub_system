@@ -196,6 +196,9 @@ def list_organizations():
     per_page = filters.pop('per_page', 20)
     
     query = OrganizationService.list_organizations(filters)
+    if getattr(request, 'admin_org_id', None):
+        from ...models import Organization
+        query = query.filter(Organization.id == request.admin_org_id)
     result = paginate(query, page, per_page, OrganizationSchema)
     
     return success_response(data=result)
@@ -324,6 +327,9 @@ def update_organization(org_id):
         db.session.rollback()
         raise
 
+    if 'is_active' in data:
+        from ...services.camera_runtime_service import CameraRuntimeService
+        CameraRuntimeService.publish_config(organization.cameras)
     _audit_admin_change(org_id, user, action, before, admin, temporary_password)
     result = OrganizationSchema().dump(organization)
     result['admin_account'] = _admin_summary(user, temporary_password)
