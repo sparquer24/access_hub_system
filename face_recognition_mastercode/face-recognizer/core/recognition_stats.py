@@ -15,6 +15,9 @@ Shows where the recognizer spends its time and how much track-based recognition 
   confirm_s / frames    average time and frames from a track's first face to its confirmation
   events / dup_blocked  events recorded / repeats of an event a track had already recorded
   stranger_swaps        unknown tracks handed to a new track: another stranger stepped into the spot
+  sessions / rejoined   person sessions started / new tracks that continued a waiting session (core.person_sessions)
+  no_face               sessions that ended with a "left without face" alert
+  alert_overflow        strangers' alerts beyond SESSION_ALERTS_PER_CAMERA_MINUTE (merged on the camera's alert)
   *_ms                  average time per call of each stage (align is per face)
 
 Everything is in memory; snapshot() gives the cumulative totals (used by the benchmark).
@@ -24,7 +27,7 @@ from typing import Dict
 
 _COUNTERS = ("frames", "faces", "skip_confirmed", "skip_unknown", "skip_unjudgeable", "aligned", "embedded",
              "searched", "fused", "fused_hits", "confirmed", "by_fusion", "events", "dup_blocked",
-             "stranger_swaps")
+             "stranger_swaps", "sessions", "sessions_rejoined", "sessions_no_face", "session_alert_overflow")
 _TIMERS = ("align", "liveness", "embed", "search", "frame")
 
 
@@ -98,8 +101,10 @@ class RecognitionStats:
         self.logger.info(
             "[STATS] %.0fs: frames=%d faces=%d checked=%s skipped(confirmed=%d unknown=%d unjudgeable=%d) "
             "aligned=%d embedded=%d searched=%d fused=%d/%d confirmed=%d (fusion %d, avg %ss / %s frames) "
-            "events=%d dup_blocked=%d swaps=%d | ms align=%s liveness=%s embed=%s search=%s frame=%s",
+            "events=%d dup_blocked=%d swaps=%d sessions=%d (rejoined %d, no_face %d, alert_overflow %d) "
+            "| ms align=%s liveness=%s embed=%s search=%s frame=%s",
             elapsed, s["frames"], s["faces"], s["checked_share"], s["skip_confirmed"], s["skip_unknown"],
             s["skip_unjudgeable"], s["aligned"], s["embedded"], s["searched"], s["fused_hits"], s["fused"],
             s["confirmed"], s["by_fusion"], s.get("confirm_s"), s.get("confirm_frames"), s["events"],
-            s["dup_blocked"], s["stranger_swaps"], s["align_ms"], s["liveness_ms"], s["embed_ms"], s["search_ms"], s["frame_ms"])
+            s["dup_blocked"], s["stranger_swaps"], s["sessions"], s["sessions_rejoined"], s["sessions_no_face"],
+            s["session_alert_overflow"], s["align_ms"], s["liveness_ms"], s["embed_ms"], s["search_ms"], s["frame_ms"])

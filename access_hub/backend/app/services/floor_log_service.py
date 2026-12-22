@@ -50,12 +50,14 @@ from datetime import datetime, timedelta, timezone
 
 from flask import current_app
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, load_only
 
 from ..extensions import db, socketio
 from ..models import (
-    Alert, Camera, Employee, FloorLog, Image, OrganizationVisitor, VisitorHistoryDetails,
+    Alert, Camera, Employee, FloorLog, Image, OrganizationVisitor, PersonTrackingSession, VisitorHistoryDetails,
 )
+from ..models.alerts import NO_FACE_ALERT, NO_FACE_NAME
 from ..utils import modules as mod
 from ..utils.org_time import org_zone, utc_to_org_local
 from .access_rules_service import AccessRulesService
@@ -76,6 +78,7 @@ REASON_LABELS = {
     'floor_not_allowed': 'Not allowed on this floor',
     'unregistered_person': 'Not registered',
     'spoof_detected': 'Face shown on a photo or screen',
+    'no_face_detected': 'Left without the face being seen',
     'recently_checked_out': 'Leaving after check-out',
     'outside_visit_hours': 'Outside visit hours',
     'zone_not_allowed': 'Zone not in the visit',
@@ -219,7 +222,57 @@ def alert_person_name(alert):
         return alert.visitor.name
     if alert.employee is not None:
         return alert.employee.full_name
+    if alert.alert_type == NO_FACE_ALERT:
+        return NO_FACE_NAME
     return 'Spoof attempt' if alert.alert_type == 'spoof' else UNKNOWN_NAME
+
+
+def no_face_alerts_enabled(organization_id, camera):
+    """
+    "Person left without face" alerts follow the unknown-person switches (modules, cameras),
+    and NO_FACE_ALERTS_ENABLED=false turns them off on their own.
+    """
+    if os.getenv('NO_FACE_ALERTS_ENABLED', 'true').lower() == 'false':
+        return False
+    return unknown_alerts_enabled(organization_id, camera)
+
+
+def session_dedup_key(camera, session_id, alert_type):
+    """The unique key of one tracking session's alert of one type (alerts.dedup_key)."""
+    if not session_id:
+        return None
+    return f"{camera.id if camera is not None else '-'}:{str(session_id)[:64]}:{alert_type}"[:160]
+
+
+SESSION_OUTCOMES = ('recognized', 'unknown', 'spoof', 'no_face', 'uncertain')
+_last_session_cleanup = [None]
+
+
+def _session_retention_days():
+    try:
+        return max(0, int(os.getenv('PERSON_SESSION_RETENTION_DAYS', '90')))
+    except ValueError:
+        return 90
+
+
+def _parse_utc(value):
+    """ISO time from the recognizer as naive UTC, or None."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _int(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 class FloorLogService:
@@ -428,7 +481,7 @@ class FloorLogService:
 
     @staticmethod
     def raise_alert(*, organization_id, camera, visitor, alert_type, reason, event_time, snapshot,
-                    location_id=None, floor=None, employee=None, severity=None):
+                    location_id=None, floor=None, employee=None, severity=None, session_id=None):
         """
         Add an alert (or count another sighting on the open alert of the same type
         for the same visitor / employee, or for unknown people, at the same
@@ -437,13 +490,25 @@ class FloorLogService:
         Unknown people are merged too: one stranger standing in front of a camera
         would otherwise raise a new alert every few seconds. Two strangers within
         the window share one alert; each still has their own floor log row and photo.
+
+        With session_id (the recognizer's tracking session of one person) there is no
+        merging across people: the alert is that person's, one per (camera, session,
+        type). The same event sent again (a retry, a second worker, a replay after a
+        restart) returns the existing alert, created False; the unique dedup_key makes
+        that hold even for two requests at the same moment.
         """
         cam_location, cam_floor, _ = _camera_place(camera)
         location_id = location_id or cam_location
         floor = floor or cam_floor
 
+        dedup_key = session_dedup_key(camera, session_id, alert_type)
+        if dedup_key is not None:
+            existing = FloorLogService._alert_by_key(dedup_key)
+            if existing is not None:
+                return existing, False
+
         window = _merge_window()
-        if camera is not None and window:
+        if dedup_key is None and camera is not None and window:
             if visitor is not None:
                 same_person = Alert.visitor_id == visitor.id
             elif employee is not None:
@@ -485,9 +550,23 @@ class FloorLogService:
             alert_status='yet_to_handle',
             created_at=now,
             updated_at=now,
+            session_id=str(session_id)[:64] if session_id else None,
+            dedup_key=dedup_key,
         )
-        db.session.add(alert)
-        db.session.flush()
+        if dedup_key is not None:
+            try:
+                with db.session.begin_nested():
+                    db.session.add(alert)
+                    db.session.flush()
+            except IntegrityError:
+                # Another request stored this session's alert first
+                existing = Alert.query.filter(Alert.dedup_key == dedup_key).first()
+                if existing is None:
+                    raise
+                return existing, False
+        else:
+            db.session.add(alert)
+            db.session.flush()
         if employee is None:  # visitor_alerts is about visitors and unknown people only
             FloorLogService._legacy_visitor_alert(alert, camera)
         return alert, True
@@ -597,22 +676,38 @@ class FloorLogService:
         return log, alert, alert_created
 
     @staticmethod
-    def unknown_sighting(*, organization_id, camera, event_time, snapshot=None, floor=None, spoof=False):
+    def unknown_alert_type(spoof=False):
+        return ('spoof', 'spoof_detected') if spoof else ('unknown_visitor', 'unregistered_person')
+
+    @staticmethod
+    def session_alert(camera, session_id, alert_type):
+        """The alert this tracking session already raised of this type, or None."""
+        key = session_dedup_key(camera, session_id, alert_type)
+        return FloorLogService._alert_by_key(key) if key else None
+
+    @staticmethod
+    def _alert_by_key(dedup_key):
+        return Alert.query.filter(Alert.dedup_key == dedup_key).first()
+
+    @staticmethod
+    def unknown_sighting(*, organization_id, camera, event_time, snapshot=None, floor=None, spoof=False,
+                         session_id=None):
         """
         Someone the cameras don't recognize, or (spoof=True) a face shown on a
         photo or screen, at any camera. Ignored (None, None, False) when the
         organization doesn't do unauthorized-person detection; only logged (no
-        alert) in a zone with unknown-person alerts turned off.
+        alert) in a zone with unknown-person alerts turned off. With session_id,
+        each person (tracking session) gets an alert of their own, once.
         """
         if not unknown_alerts_enabled(organization_id, camera):
             return None, None, False
-        alert_type, reason = ('spoof', 'spoof_detected') if spoof else ('unknown_visitor', 'unregistered_person')
+        alert_type, reason = FloorLogService.unknown_alert_type(spoof)
         alert, created = None, False
         if spoof or AccessRulesService.unknown_alert_wanted(camera):
             alert, created = FloorLogService.raise_alert(
                 organization_id=organization_id, camera=camera, visitor=None, alert_type=alert_type,
                 reason=reason, event_time=event_time, snapshot=snapshot, floor=floor,
-                severity=AccessRulesService.unknown_severity(camera, spoof=spoof),
+                severity=AccessRulesService.unknown_severity(camera, spoof=spoof), session_id=session_id,
             )
         log, _ = FloorLogService.record(
             organization_id=organization_id, person_type='unknown', event_time=event_time, camera=camera,
@@ -620,6 +715,116 @@ class FloorLogService:
             alert_created=created, floor=floor,
         )
         return log, alert, created
+
+    # ── person tracking sessions (face recognizer) ──────────────────────────
+
+    @staticmethod
+    def person_session(*, organization_id, camera, data):
+        """
+        A finished tracking session of one person at one camera (face-recognizer
+        core/person_sessions.py): stored once per session_id, and, for outcome no_face with
+        raise_alert, the "person left without face" alert (one per session, where
+        unknown-person alerts are on). A session sent again changes nothing.
+        Caller commits. Returns (row, created, alert or None, alert_created).
+
+        The alert is checked here too, not only trusted from the recognizer: it needs a
+        person seen by the person detector, no usable face at all and a confirmed exit.
+        Lacking any of those the session is stored as sent, without an alert.
+        """
+        session_id = str(data.get('session_id') or '')[:64]
+        existing = PersonTrackingSession.query.filter_by(session_id=session_id).first()
+        if existing is not None:
+            alert = db.session.get(Alert, existing.alert_id) if existing.alert_id else None
+            return existing, False, alert, False
+
+        entry_at = _parse_utc(data.get('entry_ts')) or datetime.utcnow()
+        exit_at = _parse_utc(data.get('exit_ts'))
+        outcome = data.get('outcome') if data.get('outcome') in SESSION_OUTCOMES else 'uncertain'
+        person_type = data.get('person_type') if data.get('person_type') in ('employee', 'visitor') else None
+        try:
+            duration = max(0.0, float(data.get('duration_seconds')))
+        except (TypeError, ValueError):
+            duration = (exit_at - entry_at).total_seconds() if exit_at else None
+        try:
+            confidence = float(data['confidence']) if data.get('confidence') is not None else None
+        except (TypeError, ValueError):
+            confidence = None
+        track_ids = data.get('track_ids') if isinstance(data.get('track_ids'), list) else None
+        row = PersonTrackingSession(
+            id=str(uuid.uuid4()),
+            session_id=session_id,
+            organization_id=organization_id,
+            camera_id=camera.id if camera is not None else None,
+            entry_at=entry_at,
+            exit_at=exit_at,
+            duration_seconds=duration,
+            outcome=outcome,
+            reason=(str(data['reason'])[:40] if data.get('reason') else None),
+            person_type=person_type,
+            person_id=(str(data['person_id'])[:36] if person_type and data.get('person_id') else None),
+            confidence=confidence,
+            frames=_int(data.get('frames')),
+            person_frames=_int(data.get('person_frames')),
+            faces_detected=_int(data.get('faces_detected')),
+            usable_faces=_int(data.get('usable_faces')),
+            poor_quality_faces=_int(data.get('poor_quality_faces')),
+            recognition_errors=_int(data.get('recognition_errors')),
+            face_status=(str(data['face_status'])[:30] if data.get('face_status') else None),
+            exit_status=(str(data['exit_status'])[:20] if data.get('exit_status') else None),
+            track_ids=[str(t)[:20] for t in track_ids[:50]] if track_ids else None,
+            rejoins=_int(data.get('rejoins')),
+            appearance=(str(data['appearance'])[:160] if data.get('appearance') else None),
+            created_at=datetime.utcnow(),
+        )
+
+        alert, alert_created = None, False
+        no_face = (outcome == 'no_face' and bool(data.get('raise_alert'))
+                   and row.usable_faces == 0 and row.person_frames > 0 and row.exit_status == 'confirmed')
+        if outcome == 'no_face' and data.get('raise_alert') and not no_face:
+            current_app.logger.warning(
+                f"[SESSION] {session_id}: no-face alert refused (usable_faces={row.usable_faces}, "
+                f"person_frames={row.person_frames}, exit={row.exit_status})")
+        if (no_face and no_face_alerts_enabled(organization_id, camera)
+                and AccessRulesService.unknown_alert_wanted(camera)):
+            snapshot = data.get('snapshot') if _valid_jpeg_size(data.get('snapshot')) else None
+            alert, alert_created = FloorLogService.raise_alert(
+                organization_id=organization_id, camera=camera, visitor=None, alert_type=NO_FACE_ALERT,
+                reason='no_face_detected', event_time=exit_at or entry_at, snapshot=snapshot,
+                severity='warning', session_id=session_id,
+            )
+        if alert is None:
+            # An alert the session raised while the person was seen (unknown person, spoof)
+            alert_row = (Alert.query.filter(Alert.session_id == session_id)
+                         .order_by(Alert.alert_time.asc()).first())
+            row.alert_id = alert_row.id if alert_row else None
+        else:
+            row.alert_id = alert.id
+        try:
+            with db.session.begin_nested():
+                db.session.add(row)
+                db.session.flush()
+        except IntegrityError:
+            existing = PersonTrackingSession.query.filter_by(session_id=session_id).first()
+            if existing is None:
+                raise
+            return existing, False, alert, alert_created
+        FloorLogService._cleanup_sessions()
+        return row, True, alert, alert_created
+
+    @staticmethod
+    def _cleanup_sessions():
+        """Delete sessions older than PERSON_SESSION_RETENTION_DAYS (0 = keep), at most once an hour."""
+        days = _session_retention_days()
+        now = datetime.utcnow()
+        if not days or (_last_session_cleanup[0] and now - _last_session_cleanup[0] < timedelta(hours=1)):
+            return
+        _last_session_cleanup[0] = now
+        try:
+            with db.session.begin_nested():
+                PersonTrackingSession.query.filter(
+                    PersonTrackingSession.created_at < now - timedelta(days=days)).delete(synchronize_session=False)
+        except Exception as e:
+            current_app.logger.warning(f"[SESSION] cleanup of old sessions skipped: {e}")
 
     # ── reception / kiosk ───────────────────────────────────────────────────
 
@@ -717,6 +922,8 @@ class FloorLogService:
                     'floor': alert.floor,
                     'current_floor': alert.floor,
                     'has_annotated_image': bool(alert.annotated_image_base64),
+                    'session_id': alert.session_id,
+                    'tracking': alert.tracking_summary(),
                 }
                 socketio.emit('new_alert', payload, room=f'alerts_{alert.organization_id}')
                 socketio.emit('new_alert', payload, room=f'org_{alert.organization_id}')

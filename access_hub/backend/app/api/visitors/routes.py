@@ -672,7 +672,7 @@ def get_alerts(org_id):
 
         type: string
 
-        description: Filter by alert type (floor_violation, overstay, etc.)
+        description: Filter by alert type, or several comma-separated (unknown_visitor, person_no_face, spoof, ...)
 
       - name: date_from
 
@@ -770,6 +770,11 @@ def get_alerts(org_id):
 
             filters['alert_type'] = request.args.get('alert_type')
 
+        # known = alerts about someone the cameras identified (visitor / employee), unknown = the rest
+        if request.args.get('person') in ('known', 'unknown'):
+
+            filters['person'] = request.args.get('person')
+
         
 
         if request.args.get('date_from'):
@@ -851,6 +856,14 @@ def get_alerts(org_id):
             Employee.query.with_entities(Employee.id, Employee.full_name)
             .filter(Employee.id.in_(employee_ids)).all()
         ) if employee_ids else {}
+        # Tracking sessions behind the alerts (tracking id, time in view, face detection)
+        from ...models import PersonTrackingSession
+        session_ids = {a.session_id for a in alerts if getattr(a, 'session_id', None)}
+        sessions = {
+            s.session_id: s for s in PersonTrackingSession.query
+            .filter(PersonTrackingSession.session_id.in_(session_ids),
+                    PersonTrackingSession.organization_id == org_id).all()
+        } if session_ids else {}
         if include_images:
             with_image = {a.id for a in alerts if a.annotated_image_base64}
         else:
@@ -877,8 +890,11 @@ def get_alerts(org_id):
                 name = visitor.name
             elif alert.employee_id:
                 name = employee_names.get(alert.employee_id) or 'Employee'
+            elif alert.alert_type == 'person_no_face':
+                name = 'Person (face not seen)'
             else:
                 name = 'Spoof attempt' if alert.alert_type == 'spoof' else 'Unknown person'
+            tracked = sessions.get(alert.session_id) if getattr(alert, 'session_id', None) else None
             item = {
                 'id': alert.id,
                 'organization_id': alert.organization_id,
@@ -906,6 +922,8 @@ def get_alerts(org_id):
                 'handled_by': alert.handled_by,
                 'handled_by_name': reviewer_names.get(alert.handled_by),
                 'handled_at': iso_utc(alert.handled_at),
+                'session_id': getattr(alert, 'session_id', None),
+                'tracking': tracked.summary() if tracked else None,
             }
             if include_images:
                 item['annotated_image_base64'] = alert.annotated_image_base64
