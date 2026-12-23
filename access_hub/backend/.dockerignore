@@ -1,8 +1,9 @@
 .git
-__pycache__
-*.pyc
+# A pattern without **/ only matches at the top of the build context
+**/__pycache__
+**/*.pyc
 .venv
 venv
 .env
-.mypy_cache
-pytest_cache
+**/.mypy_cache
+**/.pytest_cache
