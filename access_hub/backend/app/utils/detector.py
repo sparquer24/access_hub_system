@@ -2,6 +2,7 @@ import os
 from ultralytics import YOLO
 from app.config import Config
 from app.utils.logger import setup_logger
+from app.utils.model_threads import model_threads
 import torch
 logger = setup_logger("Detector")
 
@@ -21,6 +22,10 @@ class ObjectDetector:
             return
         
         logger.info(f"Loading model from {model_path}")
+        threads = model_threads()
+        if threads:
+            # Process-wide; torch is only used by this detector in the backend
+            torch.set_num_threads(threads)
         self.model = YOLO(model_path)
 
     def detect(self, frame):

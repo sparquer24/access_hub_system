@@ -20,6 +20,11 @@ FRAME_STALL_TIMEOUT = int(os.getenv('FRAME_STALL_TIMEOUT', 15))
 # RTSP transport. UDP packets from the cameras don't reach the containers, so with UDP
 # every (re)connect waits 5 s before falling back to TCP. Empty = GStreamer's default.
 RTSP_PROTOCOLS = os.getenv('RTSP_PROTOCOLS', 'tcp')
+# Threads of the CPU H.264 decoder per camera. 0 = libav's default, one per CPU (20 on a
+# 20-thread machine, for a stream that needs a fraction of one core). Measured on a 1080p25
+# stream: 2 threads used 15-27 % less CPU than the default, about half under a CPU quota,
+# with the same memory. A 4K camera may want 4.
+DECODE_THREADS = max(0, int(os.getenv('CAMERA_DECODE_THREADS') or 2))
 # Frames are sent as JPEG (~30-50x smaller than raw arrays). 90 keeps face detail intact.
 JPEG_QUALITY  = int(os.getenv('JPEG_QUALITY', 90))
 

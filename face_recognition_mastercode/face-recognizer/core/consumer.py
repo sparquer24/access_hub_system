@@ -5,6 +5,7 @@ from core.image_publisher import ImagePublisher  # type: ignore
 from core.rabbitmq_manager import RabbitMQManager  # type: ignore
 from core.live_view import LiveViewPublisher  # type: ignore
 from core.camera_runtime import CameraRuntime  # type: ignore
+import logging
 import time
 from contextlib import nullcontext
 
@@ -23,6 +24,18 @@ FLUSH_INTERVAL_SECONDS = 0.5
 def _loggable(results):
     """Results without the face pixel arrays, for logging."""
     return [{k: v for k, v in r.items() if k != "face_npy"} for r in results]
+
+
+def _log_results(image_id, timestamp, results):
+    """
+    One line per processed frame. Frames where nothing was found (no face, or only boxes
+    the recognizer knows nothing about) go to DEBUG: at INFO they were two lines per frame,
+    about 75 MB of container log a day for 4 cameras, in logs Docker never rotated.
+    """
+    found = any(r.get("status") not in (None, "no_face") for r in results)
+    level = logging.INFO if found else logging.DEBUG
+    if logger.isEnabledFor(level):
+        logger.log(level, f"Processed image_id: {image_id}, timestamp: {timestamp}, results: {_loggable(results)}")
 
 
 class FrameProcessor:
@@ -147,7 +160,7 @@ class FrameProcessor:
 
             if project_name == "VMS":
                 results = self.face_processor.process_faces(image_id, image, bboxes, meta)
-                logger.info(f"Processed image_id: {image_id}, timestamp: {timestamp}, results: {_loggable(results)}")
+                _log_results(image_id, timestamp, results)
                 self._publish_live(meta, properties, body, image, bboxes, results)
                 self._record(meta, bboxes, results)
                 success = self.image_publisher.publish_results(image, results, image_id, cam_id, timestamp)
@@ -159,7 +172,7 @@ class FrameProcessor:
 
             elif project_name == "AMS":
                 results = self.face_processor.process_faces(image_id, image, bboxes, meta)
-                logger.info(f"Processed image_id: {image_id}, timestamp: {timestamp}, results: {_loggable(results)}")
+                _log_results(image_id, timestamp, results)
                 self._publish_live(meta, properties, body, image, bboxes, results)
                 self._record(meta, bboxes, results)
                 ch.basic_ack(delivery_tag=method.delivery_tag)

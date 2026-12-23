@@ -12,7 +12,7 @@ from core.gstreamer_callbacks import GStreamerCallbacks, _default_state_reporter
 from core import events
 
 from core.motion_gate import MotionGate
-from config import (RTSP_STREAM, CAMERA_ID, USE_GPU, FRAME_STALL_TIMEOUT, TARGET_FPS, RTSP_PROTOCOLS,
+from config import (RTSP_STREAM, CAMERA_ID, USE_GPU, FRAME_STALL_TIMEOUT, TARGET_FPS, RTSP_PROTOCOLS, DECODE_THREADS,
                     DETECTION_ENABLED, MOTION_GATE_ENABLED, MOTION_MIN_CHANGED_PERCENT, MOTION_PIXEL_THRESHOLD,
                     MOTION_KEEPALIVE_SECONDS, MOTION_HOLD_SECONDS)
 from utils.logger import setup_logger
@@ -37,6 +37,11 @@ def rate_limit_element(target_fps: int) -> str:
     if target_fps <= 0:
         return ""
     return f"videorate drop-only=true max-rate={target_fps} !"
+
+
+def cpu_decoder(threads: int) -> str:
+    """avdec_h264 with at most `threads` worker threads (0 = one per CPU, libav's default)."""
+    return f"avdec_h264 max-threads={threads} !" if threads > 0 else "avdec_h264 !"
 
 
 def build_gpu_pipeline(rtsp_url: str) -> Gst.Pipeline:
@@ -68,7 +73,7 @@ def build_cpu_pipeline(rtsp_url: str) -> Gst.Pipeline:
         {rtsp_source(rtsp_url)}
         rtph264depay !
         h264parse !
-        avdec_h264 !
+        {cpu_decoder(DECODE_THREADS)}
         {rate_limit_element(TARGET_FPS)}
         videoconvert !
         video/x-raw,format=BGR !

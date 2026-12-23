@@ -40,6 +40,17 @@ def _make_rotating_handler(filename, level, fmt, max_bytes=10 * 1024 * 1024, bac
     return handler
 
 
+def _is_routine_poll(path):
+    """
+    Requests that succeed many times a minute and say nothing when they do: the Docker
+    healthcheck and the camera manager's polls. Their errors are still logged. With 150
+    cameras the heartbeats alone would be ~600 lines a minute.
+    """
+    return (path == "/api/health"
+            or path == "/api/internal/cameras/active"
+            or (path.startswith("/api/internal/cameras/") and path.endswith("/heartbeat")))
+
+
 def setup_logging(app=None, log_level="INFO"):
     """
     Programmatic logging setup with rotating file handlers (size-based)
@@ -98,6 +109,10 @@ def setup_logging(app=None, log_level="INFO"):
     # Flask integration hooks (same as before)
     if app:
         app.logger.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+        # Flask attached its own stderr handler when app.logger was first used (before this
+        # setup); with the root console handler above every line was printed twice.
+        from flask.logging import default_handler
+        app.logger.removeHandler(default_handler)
 
         @app.before_request
         def log_request():
@@ -112,6 +127,8 @@ def setup_logging(app=None, log_level="INFO"):
         def log_response(response):
             from flask import request, g
             import time
+            if response.status_code < 400 and _is_routine_poll(request.path):
+                return response
             duration = None
             if hasattr(g, "start_time"):
                 duration = time.time() - g.start_time

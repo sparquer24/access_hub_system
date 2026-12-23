@@ -168,7 +168,8 @@ class FaceProcessor:
         meta is the frame's camera info (core.utils.image_id_utils.frame_meta); when it has an
         organization_id, only that organization's people can match.
         """
-        logger.info("[FACE RECOGNITION] Detected bounding boxes: %s", bboxes)
+        # Every frame, faces or not: DEBUG (at INFO it was half of all container log lines)
+        logger.debug("[FACE RECOGNITION] Detected bounding boxes: %s", bboxes)
         self.last_error = None
         self.flush_events()
         results = [self._create_no_face_result() for _ in bboxes]

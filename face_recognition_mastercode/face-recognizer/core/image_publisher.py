@@ -50,7 +50,7 @@ class ImagePublisher:
             if any(r.get("event_recorded") for r in results):
                 annotated_image = draw_annotations(image, results)
                 self._save_image_locally(annotated_image, image_id)
-            logger.info(f"[ImagePublisher] Done for image_id: {image_id}")
+            logger.debug(f"[ImagePublisher] Done for image_id: {image_id}")
             return True
         except Exception as e:
             logger.error(f"[ImagePublisher] Failed for image_id {image_id}: {e}")
