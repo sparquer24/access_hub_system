@@ -21,6 +21,8 @@ from app.models import (
     Role, Organization, Department, Employee, User, Shift, AttendanceRecord,
     Location, Camera, LeaveRequest, OrganizationVisitor, VisitorHistoryDetails
 )
+from app.models.entrance import Entrance, CameraEntranceConfig
+from app.services.entrance_service import EntranceService
 import uuid
 import secrets
 from functools import lru_cache
@@ -870,6 +872,249 @@ def create_cameras(organizations, locations):
     return created_cameras
 
 
+def _densify_walk(points, step=0.02):
+    """Interpolate a polyline into evenly spaced points (0..1) like a tracked person."""
+    import math
+    if len(points) < 2:
+        return points
+    out = [list(points[0])]
+    for i in range(1, len(points)):
+        x1, y1 = points[i - 1]
+        x2, y2 = points[i]
+        steps = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / step))
+        for s in range(1, steps + 1):
+            out.append([
+                round(x1 + ((x2 - x1) * s) / steps, 4),
+                round(y1 + ((y2 - y1) * s) / steps, 4),
+            ])
+    return out
+
+
+def create_entrances(organizations, locations, cameras):
+    """
+    Seed crossing_geometry (crossing lines, inside/outside areas, and test walks)
+    for 'nikki' cameras without touching Camera records or existing entrance settings.
+
+    Note on schema mapping in crossing_geometry / CameraEntranceConfig:
+      - entry points / entrances -> Entrance (only created if a camera has no entrance_id yet)
+      - crossing line            -> config['lines']
+      - inside area              -> config['inside_zone']
+      - outside area             -> config['outside_zone']
+      - test walk / movement     -> validation_result['samples'] (preloaded for the Test tab)
+      - pathways / walkways      -> represented by lines + inside_zone / outside_zone
+                                    (there are no separate pathway/walkway/movement DB columns)
+
+    On cameras that already have a CameraEntranceConfig:
+      - entrance_id, role, sensitivity, and min_track_confidence are left untouched
+      - only crossing_geometry spatial fields (lines, inside_zone, outside_zone)
+        and preloaded test walks are updated (status remains validation_required).
+    """
+
+    print("\n--- Creating / Updating Crossing Geometry & Test Walks ---")
+
+    nikki_org = next((o for o in organizations if o.name == "nikki"), None)
+    if not nikki_org:
+        print("  [WARNING] 'nikki' organization not found, skipping entrance seeding")
+        return [], []
+
+    main_gate_location = next(
+        (l for l in locations if l.organization_id == nikki_org.id and l.name == "Main Gate"),
+        None,
+    )
+
+    door_line_configs = [
+        {
+            "camera_name": "Main Gate Check-In Cam",
+            # Defaults used ONLY when the camera has no CameraEntranceConfig yet
+            "defaults": {
+                "role": "ENTRY",
+                "sensitivity": 0.5,
+                "min_track_confidence": 0.65,
+            },
+            # crossing_geometry spatial fields (updated on existing configs too)
+            "geometry": {
+                "lines": [
+                    {
+                        "id": "line1",
+                        "p1": [0.4812, 0.2464],
+                        "p2": [0.8366, 0.3024],
+                        "inside": 1,
+                        "kind": "ENTRY",
+                    }
+                ],
+                "outside_zone": [
+                    [0.48, 0.05],
+                    [0.84, 0.05],
+                    [0.84, 0.28],
+                    [0.48, 0.23],
+                ],
+                "inside_zone": [
+                    [0.25, 0.27],
+                    [0.92, 0.33],
+                    [0.92, 0.95],
+                    [0.25, 0.95],
+                ],
+            },
+            # Preloaded movement / test walks for the editor's Test tab
+            "test_walks": [
+                {
+                    "label": "Walk 1 (Entry: doors -> lobby)",
+                    "expected": "ENTRY",
+                    "points": _densify_walk([[0.65, 0.12], [0.65, 0.55]]),
+                },
+                {
+                    "label": "Walk 2 (Standing / moving inside)",
+                    "expected": "NONE",
+                    "points": _densify_walk([[0.50, 0.55], [0.62, 0.62], [0.52, 0.70]]),
+                },
+                {
+                    "label": "Walk 3 (Exit ignored by Entry-only)",
+                    "expected": "NONE",
+                    "points": _densify_walk([[0.65, 0.55], [0.65, 0.12]]),
+                },
+            ],
+        },
+        {
+            "camera_name": "Main Gate Check-Out Cam",
+            # Defaults used ONLY when the camera has no CameraEntranceConfig yet
+            "defaults": {
+                "role": "EXIT",
+                "sensitivity": 0.5,
+                "min_track_confidence": 0.5,
+            },
+            # crossing_geometry spatial fields (updated on existing configs too)
+            "geometry": {
+                "lines": [
+                    {
+                        "id": "line1",
+                        "p1": [0.3728, 0.2582],
+                        "p2": [0.8504, 0.8788],
+                        "inside": -1,
+                        "kind": "EXIT",
+                    }
+                ],
+                "inside_zone": [
+                    [0.42, 0.15],
+                    [0.95, 0.15],
+                    [0.95, 0.82],
+                    [0.86, 0.82],
+                    [0.42, 0.25],
+                ],
+                "outside_zone": [
+                    [0.08, 0.30],
+                    [0.36, 0.30],
+                    [0.80, 0.92],
+                    [0.08, 0.95],
+                ],
+            },
+            # Preloaded movement / test walks for the editor's Test tab
+            "test_walks": [
+                {
+                    "label": "Walk 1 (Exit: lobby -> entrance)",
+                    "expected": "EXIT",
+                    "points": _densify_walk([[0.75, 0.35], [0.35, 0.65]]),
+                },
+                {
+                    "label": "Walk 2 (Standing / moving on exit side)",
+                    "expected": "NONE",
+                    "points": _densify_walk([[0.25, 0.55], [0.35, 0.72], [0.22, 0.78]]),
+                },
+                {
+                    "label": "Walk 3 (Entry ignored by Exit-only)",
+                    "expected": "NONE",
+                    "points": _densify_walk([[0.35, 0.65], [0.75, 0.35]]),
+                },
+            ],
+        },
+    ]
+
+    org_cameras = [c for c in cameras if c.organization_id == nikki_org.id]
+    created_entrances = []
+    configs = []
+
+    def _get_or_create_shared_entrance():
+        ent = Entrance.query.filter(
+            Entrance.organization_id == nikki_org.id,
+            Entrance.deleted_at.is_(None),
+            db.func.lower(Entrance.name) == "main gate",
+        ).first()
+        if ent:
+            print(f"  [INFO] Using existing entrance: {ent.name}")
+        else:
+            ent = Entrance(
+                organization_id=nikki_org.id,
+                location_id=main_gate_location.id if main_gate_location else None,
+                name="Main Gate",
+                description="Shared main gate entrance for Check-In and Check-Out cameras",
+                correlation_window_seconds=10.0,
+                hold_seconds=4.0,
+                realtime_delay_seconds=15.0,
+                max_delay_seconds=300.0,
+                is_active=True,
+            )
+            db.session.add(ent)
+            db.session.commit()
+            print(f"  [SUCCESS] Created entrance: {ent.name}")
+        if not any(e.id == ent.id for e in created_entrances):
+            created_entrances.append(ent)
+        return ent
+
+    for item in door_line_configs:
+        camera = next((c for c in org_cameras if c.name == item["camera_name"]), None)
+        if not camera:
+            print(f"  [WARNING] Camera not found for nikki: {item['camera_name']}")
+            continue
+
+        existing_cfg = CameraEntranceConfig.query.filter_by(
+            organization_id=nikki_org.id,
+            camera_id=camera.id,
+        ).first()
+
+        if existing_cfg:
+            # Keep entrance_id, role, sensitivity, and min_track_confidence untouched;
+            # update ONLY lines, inside_zone, and outside_zone.
+            target_entrance_id = existing_cfg.entrance_id
+            base_cfg = dict(existing_cfg.config or {})
+            merged_cfg = {
+                "role": base_cfg.get("role", item["defaults"]["role"]),
+                "sensitivity": base_cfg.get("sensitivity", item["defaults"]["sensitivity"]),
+                "min_track_confidence": base_cfg.get(
+                    "min_track_confidence", item["defaults"]["min_track_confidence"]
+                ),
+                **item["geometry"],
+            }
+            action_label = "Updated crossing_geometry"
+        else:
+            # Camera has no entrance config yet: create/reuse shared 'Main Gate' entrance.
+            target_entrance_id = _get_or_create_shared_entrance().id
+            merged_cfg = {
+                **item["defaults"],
+                **item["geometry"],
+            }
+            action_label = "Created draft door-line config"
+
+        cfg = EntranceService.save_config(
+            camera,
+            {"entrance_id": target_entrance_id, "config": merged_cfg},
+            actor="seed",
+        )
+        # Preload test walks for the Test tab when the draft has not been validated yet
+        # (version=None prevents the UI from showing unrun walks as passed/failed).
+        if cfg.status != "active" and cfg.validated_version != cfg.version:
+            cfg.validation_result = {
+                "method": "samples",
+                "passed": False,
+                "version": None,
+                "samples": item["test_walks"],
+                "missing_directions": [],
+            }
+            db.session.commit()
+        print(f"  [SUCCESS] {action_label} (validation_required) for: {camera.name}")
+        configs.append(cfg)
+
+    return created_entrances, configs
+
+
 def create_leave_requests(users, employees):
     """Create sample leave requests for testing"""
     
@@ -1082,6 +1327,10 @@ def seed_all_master_data():
         # Create cameras
         cameras = create_cameras(organizations, locations)
         db.session.commit()
+
+        # Create shared entrance and draft door-line configs for nikki
+        entrances, entrance_configs = create_entrances(organizations, locations, cameras)
+        db.session.commit()
         
         # Create 2 months of attendance records
         create_attendance_records(employees)
@@ -1108,6 +1357,8 @@ def seed_all_master_data():
         print(f"  • Employees: {len(employees)}")
         print(f"  • Locations: {len(locations)}")
         print(f"  • Cameras: {len(cameras)}")
+        print(f"  • Entrances: {len(entrances)}")
+        print(f"  • Door-line Configs: {len(entrance_configs)}")
         print(f"  • Leave Requests: {len(leave_requests)}")
         print(f"  • Visitors: {len(visitors)}")
         print(f"  • Attendance Records: ~{len(employees) * 42} (60 days - weekends, per employee)")

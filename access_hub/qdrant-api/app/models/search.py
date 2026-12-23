@@ -28,10 +28,38 @@ class _PersonEmbeddings(BaseModel):
         return vectors
 
 
+ENROLL_VARIANTS = ("photo", "cctv", "night")
+
+
 class Data(_PersonEmbeddings):
     """Unified embedding request - person_type determines visitor/employee"""
     visitor_id: str  # person_id field (visitor_id or employee_id)
     person_type: str = Field(pattern="^(visitor|employee)$")
+    # variants[i] names vectors()[i]: "photo" (the photo itself) or a camera-look copy
+    # ("cctv", "night"). Missing = all "photo". Only photo vectors are checked for duplicates.
+    variants: Optional[List[str]] = None
+
+    @model_validator(mode="after")
+    def _check_variants(self):
+        if self.variants is not None:
+            if len(self.variants) != len(self.vectors()):
+                raise ValueError("variants must name every embedding.")
+            if any(v not in ENROLL_VARIANTS for v in self.variants):
+                raise ValueError(f"variants must be one of {ENROLL_VARIANTS}.")
+        return self
+
+    def vector_variants(self) -> List[str]:
+        return list(self.variants) if self.variants is not None else ["photo"] * len(self.vectors())
+
+
+class CameraVector(BaseModel):
+    """A face a camera confirmed as this person, offered as an extra vector of theirs."""
+    person_id: str
+    person_type: str = Field(pattern="^(visitor|employee)$")
+    organization_id: str = Field(min_length=1)
+    camera_id: str = Field(min_length=1)
+    lighting: str = Field(default="day", pattern="^(day|night)$")
+    embedding: List[float] = Field(min_length=1)
 
 
 class SearchRequest(BaseModel):

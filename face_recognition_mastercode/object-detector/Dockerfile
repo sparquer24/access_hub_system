@@ -18,10 +18,15 @@ ARG TORCH_SPEC="torch==2.14.1 torchvision==0.29.2"
 # MATCH THE HASHES"), which pip does not retry. So the pip cache is kept between builds (a BuildKit
 # cache mount: not part of the image) and the install is tried up to 3 times; a retry then only
 # repeats the file that failed instead of the whole 3 GB.
+# With TORCH_INDEX only torch/torchvision themselves come from it (--no-deps); their dependencies
+# then come from PyPI (the installed +cpu torch already satisfies TORCH_SPEC). Taking the
+# dependencies from the PyTorch index too broke on 2026-12-22: its typing_extensions 4.16.0 wheel is
+# rejected for a name mismatch, and the source fallback needs flit_core, which that index lacks.
 RUN --mount=type=cache,target=/root/.cache/pip \
     set -e; \
     if [ -n "$TORCH_INDEX" ]; then \
-        pip install --default-timeout=300 --retries 10 $TORCH_SPEC --index-url "$TORCH_INDEX"; \
+        pip install --default-timeout=300 --retries 10 --no-deps $TORCH_SPEC --index-url "$TORCH_INDEX"; \
+        pip install --default-timeout=300 --retries 10 $TORCH_SPEC; \
     fi; \
     for attempt in 1 2 3; do \
         pip install --default-timeout=300 --retries 10 -r requirements.txt && exit 0; \

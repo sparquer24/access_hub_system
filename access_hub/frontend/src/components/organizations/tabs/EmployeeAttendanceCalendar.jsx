@@ -206,7 +206,7 @@ const EmployeeAttendanceCalendar = ({
                                         <div>Check-out: {moment(record.check_out_time).format('hh:mm A')}</div>
                                     )}
                                     {record.work_hours && (
-                                        <div>Hours: {record.work_hours}h</div>
+                                        <div>First in to last out: {record.work_hours}h</div>
                                     )}
                                     <div className="absolute top-full left-1/2 transform -translate-x-1/2 border-4 border-transparent border-t-ink-900"></div>
                                 </div>

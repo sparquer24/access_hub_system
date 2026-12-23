@@ -36,8 +36,10 @@ class AttendanceEventService:
                            bbox=None, snapshot=None):
         """
         Apply a camera CHECK_IN / CHECK_OUT to the employee's attendance for the day
-        (organization-local time). One record per employee per day: the first
-        check-in wins, the latest check-out wins and recomputes work hours. Each
+        (organization-local time). One record per employee per day: the earliest
+        check-in wins, the latest check-out wins, and work hours are recomputed
+        whichever arrives second, so a backlog processed out of order gives the
+        same result (ATT-04). Each
         sighting is also kept as a presence event with its snapshot. The caller
         commits. Returns (record, presence_event or None).
         """
@@ -56,7 +58,7 @@ class AttendanceEventService:
                     review_status='auto_approved', face_match_confidence=confidence,
                 )
                 db.session.add(record)
-            elif record.check_in_time is None:
+            elif record.check_in_time is None or event_time_local < record.check_in_time:
                 record.check_in_time = event_time_local
                 if confidence:
                     record.face_match_confidence = confidence
@@ -70,9 +72,10 @@ class AttendanceEventService:
                 db.session.add(record)
             elif record.check_out_time is None or event_time_local > record.check_out_time:
                 record.check_out_time = event_time_local
-                if record.check_in_time:
-                    diff = event_time_local - record.check_in_time
-                    record.work_hours = round(diff.total_seconds() / 3600, 2)
+
+        if record.check_in_time and record.check_out_time and record.check_out_time > record.check_in_time:
+            diff = record.check_out_time - record.check_in_time
+            record.work_hours = round(diff.total_seconds() / 3600, 2)
 
         presence_event = None
         if camera is not None:

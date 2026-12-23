@@ -251,7 +251,7 @@ const EmployeeAnalytics = ({ organizationId }) => {
     const attendanceCells = [
         { icon: CalendarDays, label: 'Attendance rate', value: dash(stats.attendanceRate, '%'), hint: 'Last 30 days · target 95%' },
         { icon: Clock, label: 'On-time arrivals', value: dash(stats.onTimeRate, '%'), hint: 'Last 30 days · target 90%' },
-        { icon: Timer, label: 'Avg. work hours', value: dash(stats.avgWorkHours, 'h'), hint: 'Per day · target 8h' },
+        { icon: Timer, label: 'Avg. work hours', value: dash(stats.avgWorkHours, 'h'), hint: 'First in to last out, breaks included · target 8h' },
     ];
 
     return (

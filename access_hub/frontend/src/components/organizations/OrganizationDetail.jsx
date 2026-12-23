@@ -9,6 +9,7 @@ import OrganizationCameras from './tabs/OrganizationCameras';
 import OrganizationLocations from './tabs/OrganizationLocations';
 import OrganizationRules from './tabs/OrganizationRules';
 import OrganizationAlerts from './tabs/OrganizationAlerts';
+import OrganizationAlertsTab from './tabs/OrganizationAlertsTab';
 import OrganizationStatistics from './tabs/OrganizationStatistics';
 import OrganizationVisitors from './tabs/OrganizationVisitors';
 import OrganizationLPR from './tabs/OrganizationLPR';
@@ -23,8 +24,8 @@ import { visitorService } from '../../services/visitorService';
 import { socketService } from '../../services/socketService';
 import { getOrgModules, hasEmployeeDirectory, hasAlerts, hasPeopleModule, usesCameras } from '../../utils/modules';
 import {
-  ArrowLeft, Edit2, Ban, CheckCircle, Building2, Bell, Home, Users, UserRoundCheck, CarFront, Camera, MapPin, ShieldCheck, Radio,
-  HelpCircle, LayoutDashboard, LayoutGrid, AlertTriangle, Settings, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound
+  ArrowLeft, Edit2, Ban, CheckCircle, Building2, Bell, Users, UserRoundCheck, CarFront, Camera, MapPin, ShieldCheck, Radio,
+  HelpCircle, LayoutDashboard, LayoutGrid, AlertTriangle, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound
 } from 'lucide-react';
 
 // Plain-language menu. The ids are the URL segments (kept so old links still work);
@@ -33,19 +34,20 @@ const NAV_META = {
   info: { label: 'Home', hint: 'Today at a glance, and what needs your attention', icon: LayoutDashboard, group: 'today', shortLabel: 'Home' },
   onsite: { label: "Who's Here Now", hint: 'Everyone currently inside, live', icon: Radio, group: 'today', shortLabel: "Who's Here" },
   access: { label: 'Entry Log', hint: 'Everyone who came in, went out, or was seen by a camera', icon: ShieldCheck, group: 'today', shortLabel: 'Entry Log' },
+  alerts: { label: 'Alerts', hint: 'Review alerts, bulk actions, and assign unknown people as visitors or employees', icon: AlertTriangle, group: 'today', shortLabel: 'Alerts' },
   employees: { label: 'Employees', hint: 'Your team, their attendance and shifts', icon: Users, group: 'people', shortLabel: 'Employees' },
   visitors: { label: 'Visitors', hint: 'Check visitors in and out, and expect guests', icon: UserRoundCheck, group: 'people', shortLabel: 'Visitors' },
   lpr: { label: 'Vehicles', hint: 'Vehicles that came in or left, read from number plates', icon: CarFront, group: 'people', shortLabel: 'Vehicles' },
   events: { label: 'Events', hint: 'Events, registrations and QR check-in', icon: CalendarDays, group: 'people', shortLabel: 'Events' },
-  cameras: { label: 'Cameras', hint: 'Add cameras and check they are working', icon: Camera, group: 'setup', shortLabel: 'Cameras' },
+  cameras: { label: 'Cameras', hint: 'Add cameras, their door lines and security zones, and check they are working', icon: Camera, group: 'setup', shortLabel: 'Cameras' },
   locations: { label: 'Sites & Areas', hint: 'Gates, floors, and rooms your cameras watch', icon: MapPin, group: 'setup', shortLabel: 'Sites' },
   accounts: { label: 'Sign-in Accounts', hint: 'Usernames, passwords and roles of everyone who can sign in', icon: KeyRound, group: 'setup', shortLabel: 'Accounts' },
 };
 
 const NAV_GROUPS = [
-  { id: 'today', label: 'Today', icon: Home },
-  { id: 'people', label: 'People & Vehicles', icon: Users },
-  { id: 'setup', label: 'Setup', icon: Settings },
+  { id: 'today', label: 'Today' },
+  { id: 'people', label: 'People & Vehicles' },
+  { id: 'setup', label: 'Setup' },
 ];
 
 const OrganizationDetail = ({
@@ -202,6 +204,7 @@ const OrganizationDetail = ({
 
     if (hasPeopleModule(modules)) tabs.push({ id: 'onsite' });
     if (hasPeopleModule(modules)) tabs.push({ id: 'access' });
+    if (alertsOn) tabs.push({ id: 'alerts' });
     if (hasEmployeeDirectory(modules)) tabs.push({ id: 'employees' });
     if (modules.visitor_management) tabs.push({ id: 'visitors' });
     if (modules.lpr_integration) tabs.push({ id: 'lpr' });
@@ -495,7 +498,6 @@ const OrganizationDetail = ({
                 return (
                   <div key={group.id}>
                     <div className="flex items-center gap-2 px-3 py-2 text-[0.7857rem] font-semibold uppercase tracking-wider text-ink-500">
-                      <group.icon className="w-4 h-4" />
                       {group.label}
                     </div>
                     <ul className="space-y-1">
@@ -516,7 +518,12 @@ const OrganizationDetail = ({
                             >
                               <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-brand-600' : 'text-ink-400'}`} />
                               <span className="truncate">{meta.label}</span>
-                              {active && <ChevronRight className="w-4 h-4 text-brand-500 ml-auto" />}
+                              {tab.id === 'alerts' && alertCount > 0 && (
+                                <span className="ml-auto min-w-[1.2857rem] h-[1.2857rem] px-1 rounded-full bg-red-600 text-white text-[0.7143rem] font-semibold flex items-center justify-center leading-none">
+                                  {alertCount}
+                                </span>
+                              )}
+                              {active && !(tab.id === 'alerts' && alertCount > 0) && <ChevronRight className="w-4 h-4 text-brand-500 ml-auto" />}
                             </button>
                           </li>
                         );
@@ -555,7 +562,6 @@ const OrganizationDetail = ({
                 return (
                   <div key={group.id}>
                     <p className="px-3 mb-1.5 text-[0.7857rem] font-semibold uppercase tracking-wider text-ink-500 flex items-center gap-1.5">
-                      <group.icon className="w-4 h-4" />
                       {group.label}
                     </p>
                     <ul className="space-y-0.5">
@@ -577,7 +583,12 @@ const OrganizationDetail = ({
                             >
                               <Icon className={`w-[1.2857rem] h-[1.2857rem] shrink-0 ${active ? 'text-brand-600' : 'text-ink-400'}`} />
                               <span className="truncate">{meta.label}</span>
-                              {active && <ChevronRight className="w-4 h-4 text-brand-500 ml-auto" />}
+                              {tab.id === 'alerts' && alertCount > 0 && (
+                                <span className="ml-auto min-w-[1.2857rem] h-[1.2857rem] px-1 rounded-full bg-red-600 text-white text-[0.7143rem] font-semibold flex items-center justify-center leading-none">
+                                  {alertCount}
+                                </span>
+                              )}
+                              {active && !(tab.id === 'alerts' && alertCount > 0) && <ChevronRight className="w-4 h-4 text-brand-500 ml-auto" />}
                             </button>
                           </li>
                         );
@@ -592,7 +603,7 @@ const OrganizationDetail = ({
           {/* Main Content Area */}
           <div className="flex-1 min-w-0">
             {/* Alert Banner */}
-            {alertsOn && alertCount > 0 && !isAlertSidebarOpen && (
+            {alertsOn && alertCount > 0 && !isAlertSidebarOpen && activeTab !== 'alerts' && (
               <div role="status" className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 sm:px-4 sm:py-3 mb-3 sm:mb-4 animate-fade-in">
                 <p className="flex items-center gap-2 text-xs sm:text-sm font-medium text-red-800 min-w-0 flex-1">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -602,9 +613,14 @@ const OrganizationDetail = ({
                       : `${alertCount} alerts need your review.`}
                   </span>
                 </p>
-                <button type="button" className="ah-btn ah-btn-sm bg-red-600 text-white border border-red-600 hover:bg-red-700 shrink-0" onClick={() => setIsAlertSidebarOpen(true)}>
-                  Review
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button type="button" className="ah-btn ah-btn-secondary ah-btn-sm shrink-0" onClick={() => setActiveTab('alerts')}>
+                    Open Alerts
+                  </button>
+                  <button type="button" className="ah-btn ah-btn-sm bg-red-600 text-white border border-red-600 hover:bg-red-700 shrink-0" onClick={() => setIsAlertSidebarOpen(true)}>
+                    Review
+                  </button>
+                </div>
               </div>
             )}
 
@@ -634,6 +650,7 @@ const OrganizationDetail = ({
                   <OrganizationCameras
                     organizationId={id}
                     organization={organization}
+                    modules={modules}
                   />
                 )}
                 {activeTab === 'locations' && (
@@ -671,8 +688,22 @@ const OrganizationDetail = ({
                     onSubTabChange={(subTabId) => setActiveTab('access', subTabId)}
                   />
                 )}
+                {activeTab === 'alerts' && alertsOn && (
+                  <OrganizationAlertsTab
+                    key={`alerts-tab-${id}`}
+                    organizationId={id}
+                    canClean={isSuperAdmin || hasRole('org_admin')}
+                    canAssign={isSuperAdmin || hasRole('org_admin') || hasRole('security') || hasRole('manager')}
+                    onAlertCountChange={handleAlertCountChange}
+                    focusAlertId={focusAlertId}
+                    onFocusDone={() => setFocusAlertId(null)}
+                  />
+                )}
                 {activeTab === 'onsite' && (
-                  <OnSiteRoster organizationId={id} />
+                  <OnSiteRoster
+                    organizationId={id}
+                    onOpenEntryLog={() => navigate(`${getOrganizationBasePath()}/access`)}
+                  />
                 )}
                 {activeTab === 'events' && (
                   <OrganizationEvents
@@ -713,6 +744,10 @@ const OrganizationDetail = ({
             onCloseSidebar={() => {
               setIsAlertSidebarOpen(false);
               setFocusAlertId(null);
+            }}
+            onOpenFullTab={() => {
+              setIsAlertSidebarOpen(false);
+              setActiveTab('alerts');
             }}
             onAlertCountChange={handleAlertCountChange}
             focusAlertId={focusAlertId}

@@ -95,6 +95,43 @@ def record_presence_event(person_type: str, person_id: str, ts: datetime, confid
         return False
 
 
+def record_crossing_event(camera_id: str, direction: str, capture_ts: float, organization_id: str = None,
+                          employee_id: str = None, frame_age_seconds: float = None, track_id: str = None,
+                          confidence: float = None, config_version: int = None, boundary_id: str = None,
+                          test: bool = False, snapshot: str = None):
+    """
+    POST to access_hub /api/internal/entrance/crossing: a tracked person crossed the
+    camera's configured entrance boundary (core/entrance_monitor.py).
+    direction: 'ENTRY' | 'EXIT'. capture_ts: unix time of the frame where they crossed.
+    The backend merges the views of every camera at the entrance into one crossing and
+    decides attendance; test=True crossings (a draft configuration) never touch attendance.
+    """
+    payload = {
+        "camera_id": camera_id,
+        "direction": direction,
+        "capture_ts": float(capture_ts),
+        "test": bool(test),
+    }
+    for key, value in (("organization_id", organization_id), ("employee_id", employee_id),
+                       ("frame_age_seconds", frame_age_seconds), ("track_id", track_id),
+                       ("confidence", confidence), ("config_version", config_version),
+                       ("boundary_id", boundary_id), ("snapshot", snapshot)):
+        if value is not None:
+            payload[key] = value
+    try:
+        resp = requests.post(
+            f"{ACCESS_HUB_URL}/api/internal/entrance/crossing",
+            json=payload,
+            headers=_HEADERS,
+            timeout=5,
+        )
+        resp.raise_for_status()
+        logger.info(f"[DBClient] {'Test ' if test else ''}{direction} crossing sent for "
+                    f"{employee_id or 'unidentified person'} at camera {camera_id}")
+    except Exception as e:
+        logger.error(f"[DBClient] Failed to send {direction} crossing for {employee_id} at {camera_id}: {e}")
+
+
 def send_camera_logs(events):
     """POST camera log events (recognition failures) to /api/internal/cameras/logs. Never raises."""
     try:

@@ -38,6 +38,8 @@ os.environ['INTERNAL_SERVICE_KEY'] = 'test-service-key'  # forced: a shell/.env 
 os.environ['CAMERA_HEALTH_SWEEP_SECONDS'] = '0'
 os.environ['EVENT_PAYMENT_SYNC_SECONDS'] = '0'
 os.environ['ONBOARDING_RETENTION_SWEEP_SECONDS'] = '0'
+# ... nor the entrance-crossing finalizer (tests call EntranceService.finalize_due themselves)
+os.environ['ENTRANCE_FINALIZE_SECONDS'] = '0'
 
 from app import create_app, db
 from app.models import User, Role, Organization, Department

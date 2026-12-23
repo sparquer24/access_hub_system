@@ -860,6 +860,10 @@ def get_alerts(org_id):
             filters['reviewed_only'] = True
         if request.args.get('camera_id'):
             filters['camera_id'] = request.args.get('camera_id')
+        if request.args.get('person_type') in ('unknown', 'visitor', 'employee'):
+            filters['person_type'] = request.args.get('person_type')
+        if request.args.get('severity') in ('critical', 'warning', 'info'):
+            filters['severity'] = request.args.get('severity')
         # Sightings of authorized visitors that older code stored as alert rows are not alerts
         if request.args.get('include_sightings') == 'true':
             filters['exclude_types'] = ()
@@ -889,14 +893,20 @@ def get_alerts(org_id):
         visitor_ids = {a.visitor_id for a in alerts if a.visitor_id}
         visitors = {
             v.id: v for v in OrganizationVisitor.query
-            .with_entities(OrganizationVisitor.id, OrganizationVisitor.name, OrganizationVisitor.phone)
+            .with_entities(
+                OrganizationVisitor.id,
+                OrganizationVisitor.name,
+                OrganizationVisitor.phone,
+                OrganizationVisitor.face_enrollment_status,
+            )
             .filter(OrganizationVisitor.organization_id == org_id, OrganizationVisitor.id.in_(visitor_ids)).all()
         } if visitor_ids else {}
         employee_ids = {a.employee_id for a in alerts if getattr(a, 'employee_id', None)}
-        employee_names = dict(
-            Employee.query.with_entities(Employee.id, Employee.full_name)
+        employees = {
+            e.id: e for e in Employee.query
+            .with_entities(Employee.id, Employee.full_name, Employee.face_enrollment_status)
             .filter(Employee.organization_id == org_id, Employee.id.in_(employee_ids)).all()
-        ) if employee_ids else {}
+        } if employee_ids else {}
         if include_images:
             with_image = {a.id for a in alerts if a.annotated_image_base64}
         else:
@@ -919,18 +929,23 @@ def get_alerts(org_id):
         alert_data = []
         for alert in alerts:
             visitor = visitors.get(alert.visitor_id)
+            employee = employees.get(alert.employee_id)
             if visitor:
                 name = visitor.name
+                enrollment_status = visitor.face_enrollment_status
             elif alert.employee_id:
-                name = employee_names.get(alert.employee_id) or 'Employee'
+                name = employee.full_name if employee else 'Employee'
+                enrollment_status = employee.face_enrollment_status if employee else None
             else:
                 name = 'Spoof attempt' if alert.alert_type == 'spoof' else 'Unknown person'
+                enrollment_status = None
             item = {
                 'id': alert.id,
                 'organization_id': alert.organization_id,
                 'visitor_id': alert.visitor_id,
                 'employee_id': alert.employee_id,
                 'person_type': 'visitor' if alert.visitor_id else 'employee' if alert.employee_id else 'unknown',
+                'person_enrollment_status': enrollment_status,
                 'severity': alert.severity,
                 'name': name,
                 'visitor_name': name,
@@ -1442,6 +1457,64 @@ def acknowledge_alert(org_id, alert_id):
     except Exception as e:
 
         return error_response(str(e), 400)
+
+
+@bp.route('/<org_id>/alerts/bulk-acknowledge', methods=['POST'])
+@jwt_required()
+def bulk_acknowledge_alerts(org_id):
+    """Mark multiple alerts as reviewed in one atomic request."""
+    from ...services.alert_actions_service import bulk_acknowledge_alerts as _bulk_ack
+
+    try:
+        user_id = get_jwt_identity()
+        body = request.get_json(silent=True) or {}
+        result = _bulk_ack(org_id, body.get('ids'), user_id=user_id)
+        return success_response(result, message='Alerts marked as reviewed', status_code=200)
+    except ValueError as e:
+        db.session.rollback()
+        return error_response(str(e), 400)
+    except Exception as e:
+        db.session.rollback()
+        return error_response(f'Could not mark alerts as reviewed: {str(e)}', 500)
+
+
+@bp.route('/<org_id>/alerts/assign', methods=['POST'])
+@jwt_required()
+def assign_alerts(org_id):
+    """Assign one or more alerts to a new/existing employee or visitor and enroll face photo(s)."""
+    from ...services.alert_actions_service import assign_alerts_to_person
+    from ...utils.helpers import current_role_name
+
+    body = request.get_json(silent=True) or {}
+    action = (body.get('action') or '').strip().lower()
+    role_name = current_role_name()
+    if role_name not in ('org_admin', 'super_admin'):
+        from ...models import User
+        user = User.query.filter_by(id=get_jwt_identity(), is_active=True).first()
+        if action in ('new_employee', 'existing_employee'):
+            perm_ok = bool(user and (
+                user.has_permission('employees', 'create') or user.has_permission('employees', 'update')
+            ))
+            if not perm_ok:
+                return error_response('Permission required to manage employees', 403)
+        elif action in ('new_visitor', 'existing_visitor'):
+            perm_ok = bool(user and (
+                user.has_permission('visitors', 'create') or user.has_permission('visitors', 'update')
+            ))
+            if not perm_ok:
+                return error_response('Permission required to manage visitors', 403)
+        else:
+            return error_response('Invalid assignment action', 400)
+
+    try:
+        result = assign_alerts_to_person(org_id, body, user_id=get_jwt_identity())
+        return success_response(result, message=f"Assigned to {result['person_name']}", status_code=200)
+    except ValueError as e:
+        db.session.rollback()
+        return error_response(str(e), 400)
+    except Exception as e:
+        db.session.rollback()
+        return error_response(f'Could not assign alerts: {str(e)}', 500)
 
 
 

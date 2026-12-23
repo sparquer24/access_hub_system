@@ -52,9 +52,31 @@ def _guard_employee(employee_id):
         assert_self_or_org_admin(employee)
 
 
+# Roles that may read only their own attendance (SEC-03).
+SELF_ONLY_ROLES = ('employee', 'visitor')
+
+
+def _self_only_employee_id():
+    """The caller's own employee id when their role may read only their own
+    records; None for roles that read their whole organization. A self-only
+    caller without an employee profile is refused."""
+    from ...models import Employee
+    user = g.current_user
+    role = Role.query.get(user['role_id']) if user.get('role_id') else None
+    if not role or role.name not in SELF_ONLY_ROLES:
+        return None
+    employee_id = db.session.query(Employee.id).filter(Employee.user_id == user['id']).scalar()
+    if not employee_id:
+        raise ForbiddenError('Access denied: no employee profile for this account')
+    return employee_id
+
+
 def _scoped_attendance(attendance_id):
     attendance = AttendanceService.get_attendance(attendance_id)
     _check_organization(attendance.organization_id)
+    own = _self_only_employee_id()
+    if own and attendance.employee_id != own:
+        raise ForbiddenError('Access denied: you can only view your own attendance')
     return attendance
 
 
@@ -283,6 +305,12 @@ def list_attendance():
     
     # Tenant isolation: only super admins may list another organization (or all)
     organization_id = scoped_organization_id(filters.pop('organization_id', None))
+    own = _self_only_employee_id()
+    if own:
+        # A colleague's records are refused; with no filter, only the caller's own.
+        if filters.get('employee_id') and filters['employee_id'] != own:
+            raise ForbiddenError('Access denied: you can only view your own attendance')
+        filters['employee_id'] = own
 
     query = AttendanceService.list_attendance(filters, organization_id)
     result = paginate(query, page, per_page, AttendanceListItemSchema)
@@ -325,6 +353,8 @@ def attendance_employee_summary():
         $ref: '#/responses/ForbiddenError'
     """
     organization_id = scoped_organization_id(request.args.get('organization_id'))
+    if _self_only_employee_id():
+        raise ForbiddenError('Access denied: organization-wide attendance summary')
     if not organization_id:
         return error_response('organization_id is required', 400)
     try:

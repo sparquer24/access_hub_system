@@ -43,7 +43,8 @@ FLAGS_TTL_DELETED = 86400
 
 _STATE_FIELDS = ("organization_id", "last_frame_at", "width", "height", "frames", "published", "connected_at")
 _PROC_FIELDS = ("organization_id", "last_processed_at", "last_detection_at", "last_recognition_at",
-                "frames_processed", "faces_detected", "faces_recognized", "last_error", "last_error_at")
+                "frames_processed", "faces_detected", "faces_recognized", "last_error", "last_error_at",
+                "processed_fps", "frame_delay_seconds")
 
 
 def _s(value):
@@ -278,6 +279,9 @@ class CameraRuntimeService:
                 "faces_recognized": _i(proc.get("faces_recognized")),
                 "last_error": _s(proc.get("last_error")),
                 "last_error_at": _iso(_f(proc.get("last_error_at"))),
+                # Only while frames are being processed: an old value says nothing about now
+                "processed_fps": _f(proc.get("processed_fps")) if processing == "processing" else None,
+                "frame_delay_seconds": _f(proc.get("frame_delay_seconds")) if processing == "processing" else None,
             },
             "preview_ts": preview_ts if preview_ts and now - preview_ts <= 300 else None,
         }

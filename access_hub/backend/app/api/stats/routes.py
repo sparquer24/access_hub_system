@@ -18,12 +18,15 @@ from ...extensions import db
 from sqlalchemy import func
 from sqlalchemy.exc import ProgrammingError
 from ...services.attendance_service import AttendanceService
+from ...middlewares.rbac_middleware import require_permission, require_role
+from ...utils.helpers import scoped_organization_id
 
 bp = Blueprint("stats", __name__)
 
 
 @bp.get("/api/stats/visitors/count")
 @jwt_required()
+@require_role('super_admin')
 def visitor_count():
     """
     Get total visitor count (legacy)
@@ -62,6 +65,7 @@ def visitor_count():
 
 @bp.get("/api/stats/overview")
 @jwt_required()
+@require_role('super_admin')
 def stats_overview():
     """
     Get system statistics overview
@@ -256,12 +260,14 @@ def stats_overview():
 
 @bp.get("/api/analytics/attendance")
 @jwt_required()
+@require_permission('analytics:read')
 def analytics_attendance():
     """Get attendance analytics for an organization or overall.
     Query params: organization_id, start_date (YYYY-MM-DD), end_date (YYYY-MM-DD), department_id, employment_type
     """
+    # Outside the try: a refusal must reach the 403 handler, not become a 500.
+    org_id = scoped_organization_id(request.args.get('organization_id', type=str))
     try:
-        org_id = request.args.get('organization_id', type=str)
         start_date = request.args.get('start_date')
         end_date = request.args.get('end_date')
         department_id = request.args.get('department_id')
@@ -294,6 +300,7 @@ def analytics_attendance():
 
 @bp.get("/api/stats/organization-analytics")
 @jwt_required()
+@require_permission('analytics:read')
 def organization_analytics():
     """
     Get organization analytics - overall or for a specific organization
@@ -360,7 +367,9 @@ def organization_analytics():
       404:
         description: Organization not found (if organization_id specified)
     """
-    organization_id = getattr(request, 'admin_org_id', None) or request.args.get('organization_id', type=str)
+    # Super admins may ask for any organization or none (overall); everyone else gets their own.
+    organization_id = getattr(request, 'admin_org_id', None) or scoped_organization_id(
+        request.args.get('organization_id', type=str))
     
     # Base queries
     emp_query = db.session.query(func.count(Employee.id))

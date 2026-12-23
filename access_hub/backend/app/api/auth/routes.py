@@ -9,11 +9,14 @@ from ...services.auth_service import AuthService
 from ...utils.responses import success_response, error_response, created_response
 from ...utils.decorators import validate_json
 from ...utils.exceptions import APIException
+from ...utils.event_helpers import rate_limit
+from ...utils import login_guard
 
 bp = Blueprint("auth_v2", __name__, url_prefix="/api/v2/auth")
 
 
 @bp.post("/login")
+@rate_limit('auth_login', 60, 300)
 @validate_json(['username', 'password'])
 def login():
     """
@@ -126,14 +129,19 @@ def login():
     """
     try:
         data = request.get_json()
-        print(f"Login attempt for user: {data['username']}")
+        account = data['username']
+        if login_guard.is_locked(account):
+            return error_response(login_guard.locked_message(), 429)
         result = AuthService.login(
-            username_or_email=data['username'],
+            username_or_email=account,
             password=data['password']
         )
+        login_guard.clear(account)
         return success_response(result, "Login successful")
 
     except APIException as e:
+        if e.status_code == 401:
+            login_guard.record_failure(data.get('username') if isinstance(data, dict) else None)
         return error_response(e.message, e.status_code)
     except Exception as e:
         # Log full exception trace to server console for debugging

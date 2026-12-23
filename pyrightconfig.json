@@ -4,5 +4,12 @@
     "face_recognition_mastercode/frame-extractor",
     "face_recognition_mastercode/object-detector",
     "access_hub/backend"
+  ],
+  "executionEnvironments": [
+    { "root": "access_hub/qdrant-api" },
+    { "root": "access_hub/backend" },
+    { "root": "face_recognition_mastercode/face-recognizer" },
+    { "root": "face_recognition_mastercode/frame-extractor" },
+    { "root": "face_recognition_mastercode/object-detector" }
   ]
 }

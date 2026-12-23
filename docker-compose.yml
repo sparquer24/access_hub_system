@@ -160,6 +160,8 @@ services:
       QDRANT_COLLECTION: vector-embeddings
       QDRANT_SCORE_THRESHOLD: "${QDRANT_SCORE_THRESHOLD:-0.45}"
       DUPLICATE_THRESHOLD: "${DUPLICATE_THRESHOLD:-0.45}"
+      # Learn camera faces as extra vectors (off by default; same switch as the face recognizer's)
+      CAMERA_LEARN_ENABLED: "${CAMERA_LEARN_ENABLED:-false}"
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${QDRANT_API_HOST_PORT:-8000}:8000"
     depends_on:
@@ -206,6 +208,9 @@ services:
       QDRANT_API_URL: http://access_hub-qdrant_api-1:8000
       FASTAPI_EMBEDDING_URL: http://access_hub-qdrant_api-1:8000/embedding
       FASTAPI_EMBEDDING_URL_VMS: http://access_hub-qdrant_api-1:8000/embedding
+      # Camera-look copies of each enrollment photo: "", "night" or "cctv,night" (off by default;
+      # re-run scripts/reenroll_faces.py after changing it)
+      ENROLL_VARIANTS: "${ENROLL_VARIANTS:-}"
       # Live view, camera health, previews and processing switches (db 2, shared with the pipeline)
       LIVE_VIEW_REDIS_URL: redis://redis:6379/2
       CAMERA_STATE_REDIS_URL: redis://redis:6379/2
@@ -509,6 +514,10 @@ services:
       # Matching: minimum similarity and required lead over the next-closest person
       MATCH_THRESHOLD: "${MATCH_THRESHOLD:-0.45}"
       MATCH_MARGIN: "${MATCH_MARGIN:-0.06}"
+      # Off by default: night (IR) faces embedded in grey, and confirmed camera faces offered as
+      # extra vectors (qdrant_api needs the same CAMERA_LEARN_ENABLED)
+      NIGHT_GRAY_FACES: "${NIGHT_GRAY_FACES:-false}"
+      CAMERA_LEARN_ENABLED: "${CAMERA_LEARN_ENABLED:-false}"
       # Face tracking and quality gates
       MIN_FACE_SIZE: "${MIN_FACE_SIZE:-32}"
       TRACK_MIN_VOTES: "${TRACK_MIN_VOTES:-3}"

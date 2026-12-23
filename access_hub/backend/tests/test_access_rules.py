@@ -394,6 +394,21 @@ class TestAdminApi:
             'subject_type': 'department', 'subject_id': w['it'], 'any_time': True,
             'valid_until': '2027-01-01T00:00:00Z'}, headers=h(w, 'admin'))
         assert ok.status_code == 201, ok.get_json()
+        assert ok.get_json()['data']['subject_name'] == 'IT'
+        person = client.post(url(w, f'/zones/{zone}/grants'), json={
+            'subject_type': 'employee', 'subject_id': w['emps']['rep']}, headers=h(w, 'admin'))
+        assert person.status_code == 201 and person.get_json()['data']['subject_name'] == 'Rep'
+        everyone = client.post(url(w, f'/zones/{zone}/grants'), json={'subject_type': 'all_employees'},
+                               headers=h(w, 'admin'))
+        assert everyone.get_json()['data']['subject_name'] is None
+        # The zone list carries each zone's grants, named, in the order they were added
+        listed = client.get(url(w, '/zones'), headers=h(w, 'security')).get_json()['data']['zones']
+        server = next(z for z in listed if z['id'] == zone)
+        assert [(g['subject_type'], g['subject_name']) for g in server['grants']] == [
+            ('department', 'IT'), ('employee', 'Rep'), ('all_employees', None)]
+        assert next(z for z in listed if z['id'] == w['zones']['roof'])['grants'] == []
+        one = client.get(url(w, f'/zones/{zone}'), headers=h(w, 'security')).get_json()['data']
+        assert [g['subject_name'] for g in one['grants']] == ['IT', 'Rep', None]
         bad = client.post(url(w, f'/zones/{zone}/grants'), json={'subject_type': 'role'}, headers=h(w, 'admin'))
         assert bad.status_code == 400
         wrong_org = client.post(url(w, f'/zones/{zone}/grants'),

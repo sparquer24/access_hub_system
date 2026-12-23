@@ -34,6 +34,7 @@ from .event import (
     EventParticipant, EventCheckin, EventBranding, EventPaymentSettings, EventGatewayPayment,
 )
 from .access import AccessZone, AccessGrant, AccessWatchlist, visit_allowed_zones
+from .entrance import Entrance, CameraEntranceConfig, CameraEntranceConfigHistory, EntranceCrossing
 
 __all__ = [
     "Organization",
@@ -79,6 +80,10 @@ __all__ = [
     "AccessGrant",
     "AccessWatchlist",
     "visit_allowed_zones",
+    "Entrance",
+    "CameraEntranceConfig",
+    "CameraEntranceConfigHistory",
+    "EntranceCrossing",
 ]
 
 # Backwards-compat: some older code and migrations expect legacy models

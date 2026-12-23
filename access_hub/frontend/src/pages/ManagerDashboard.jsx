@@ -173,7 +173,7 @@ function ManagerDashboard() {
             title="Avg Work Hours"
             value={`${stats.avgWorkHours}h`}
             color="purple"
-            subtitle="This week"
+            subtitle="This week · first in to last out"
           />
         </div>
 

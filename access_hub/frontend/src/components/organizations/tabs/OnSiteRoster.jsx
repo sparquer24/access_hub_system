@@ -15,14 +15,17 @@ import { onsiteService } from '../../../services/onsiteService';
 import { useToast } from '../../../contexts/ToastContext';
 import { socketService } from '../../../services/socketService';
 
-export const OnSiteRoster = ({ organizationId }) => {
+export const OnSiteRoster = ({ organizationId, onOpenEntryLog }) => {
   const { error: showError, success } = useToast();
   const [data, setData] = useState({
     summary: {
       total_people: 0,
       employees_count: 0,
+      employees_checked_in_count: 0,
+      employees_seen_only_count: 0,
       visitors_count: 0,
       vehicles_count: 0,
+      unknown_sightings_today: 0,
       department_breakdown: {},
       floor_breakdown: {},
     },
@@ -142,14 +145,15 @@ export const OnSiteRoster = ({ organizationId }) => {
     let csv = 'Roll Call List - People Currently On Site\n';
     csv += `Generated: ${moment().format('YYYY-MM-DD HH:mm:ss')}\n`;
     csv += `Total People: ${data.summary?.total_people || 0} (Employees: ${data.summary?.employees_count || 0}, Visitors: ${data.summary?.visitors_count || 0})\n\n`;
-    csv += 'Type,Name,Identifier / Pass Code,Department / Host,Check-In Time,Duration,Contact Phone\n';
+    csv += 'Type,Name,Identifier / Pass Code,Department / Host,Check-In / First Seen,Duration,Contact Phone,Source\n';
 
     (data.employees || []).forEach((e) => {
-      csv += `Employee,"${e.name}","${e.employee_code || ''}","${e.department || ''}","${e.check_in_time || ''}","${formatDuration(e.duration_minutes)}","${e.phone || ''}"\n`;
+      const sourceLabel = e.source === 'floor_log' ? (e.re_entered ? 'Re-entered (camera)' : 'Camera sighting') : 'Checked in';
+      csv += `Employee,"${e.name}","${e.employee_code || ''}","${e.department || ''}","${e.check_in_time || ''}","${formatDuration(e.duration_minutes)}","${e.phone || ''}","${sourceLabel}"\n`;
     });
 
     (data.visitors || []).forEach((v) => {
-      csv += `Visitor,"${v.name}","${v.pass_code || ''}","Host: ${v.host_name || ''} (${v.purpose_of_visit || ''})","${v.check_in_time || ''}","${formatDuration(v.duration_minutes)}","${v.phone || ''}"\n`;
+      csv += `Visitor,"${v.name}","${v.pass_code || ''}","Host: ${v.host_name || ''} (${v.purpose_of_visit || ''})","${v.check_in_time || ''}","${formatDuration(v.duration_minutes)}","${v.phone || ''}","Checked in"\n`;
     });
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -242,7 +246,13 @@ export const OnSiteRoster = ({ organizationId }) => {
             <div className="mt-2 text-2xl font-black text-gray-900 dark:text-white">
               {data.summary?.employees_count || 0}
             </div>
-            <p className="text-[0.7857rem] text-gray-500 dark:text-gray-400 mt-0.5">Inside right now</p>
+            <p className="text-[0.7857rem] text-gray-500 dark:text-gray-400 mt-0.5">
+              {data.summary?.employees_seen_only_count > 0
+                ? data.summary?.employees_checked_in_count > 0
+                  ? `${data.summary.employees_checked_in_count} checked in · ${data.summary.employees_seen_only_count} seen`
+                  : 'Seen on camera today'
+                : 'Inside right now'}
+            </p>
           </div>
           )}
 
@@ -272,6 +282,26 @@ export const OnSiteRoster = ({ organizationId }) => {
           </div>
           )}
         </div>
+
+        {data.summary?.unknown_sightings_today > 0 && (
+          <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-200/80 dark:border-white/10 text-xs text-gray-600 dark:text-gray-300">
+            <span>
+              <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                {data.summary.unknown_sightings_today}
+              </span>{' '}
+              unknown {data.summary.unknown_sightings_today === 1 ? 'sighting' : 'sightings'} today — not counted in Total On Site because cameras cannot deduplicate unrecognized faces.
+            </span>
+            {onOpenEntryLog && (
+              <button
+                type="button"
+                onClick={onOpenEntryLog}
+                className="shrink-0 font-semibold text-brand-600 dark:text-brand-400 hover:underline text-left sm:text-right"
+              >
+                View Entry Log →
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Roster Controls: Tabs and Search */}
@@ -467,10 +497,22 @@ export const OnSiteRoster = ({ organizationId }) => {
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 text-[0.7857rem] font-semibold text-emerald-600 dark:text-emerald-400">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                          On Site
-                        </span>
+                        {isEmp && item.source === 'floor_log' ? (
+                          <div
+                            title={item.re_entered ? 'Re-entered through an entry camera after checking out' : 'Spotted by camera today without an attendance check-in'}
+                          >
+                            <span className="inline-flex items-center gap-1 text-[0.7857rem] font-semibold text-sky-700 dark:text-sky-400">
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+                              {item.re_entered ? 'Re-entered' : 'Seen on site'}
+                            </span>
+                            <p className="text-[0.7143rem] text-gray-400">Camera sighting</p>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[0.7857rem] font-semibold text-emerald-600 dark:text-emerald-400">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                            On Site
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
