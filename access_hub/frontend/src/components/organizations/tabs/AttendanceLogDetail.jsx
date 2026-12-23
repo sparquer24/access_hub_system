@@ -139,7 +139,7 @@ const AttendanceLogDetail = ({ record, open, onClose, onDeleted }) => {
                     <div className="flex items-center justify-between mb-2">
                         <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">All camera captures</div>
                         {record.work_hours != null && (
-                            <div className="text-xs text-ink-500">Worked {Number(record.work_hours).toFixed(2)} h</div>
+                            <div className="text-xs text-ink-500" title="Time from first entry to last exit, breaks included">First in to last out {Number(record.work_hours).toFixed(2)} h</div>
                         )}
                     </div>
                     {!loading && events.length === 0 ? (

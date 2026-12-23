@@ -3,12 +3,15 @@ import { createPortal } from 'react-dom';
 import PropTypes from 'prop-types';
 import {
   X, UserRound, MapPin, Camera as CameraIcon, Clock, ChevronLeft, ChevronRight, Download, Eye, CheckCircle2,
+  UserPlus, Maximize2,
 } from 'lucide-react';
 import { auditAPI } from '../../../services/apiServices';
 import { visitorService } from '../../../services/visitorService';
 import { socketService } from '../../../services/socketService';
 import { useToast } from '../../../contexts/ToastContext';
 import Loader from '../../common/Loader';
+import AlertAssignModal from './AlertAssignModal';
+import { canAssignAlert } from './alertUtils';
 import { Check as LuCheck } from 'lucide-react';
 
 const TAB_HEADERS = {
@@ -75,7 +78,11 @@ const toUiAlert = (alert, timeZone) => {
   return {
     id: alert?.id,
     visitorId: alert?.visitor_id || 'N/A',
+    employeeId: alert?.employee_id || null,
+    locationId: alert?.location_id || null,
+    personType: alert?.person_type || (alert?.visitor_id ? 'visitor' : alert?.employee_id ? 'employee' : 'unknown'),
     visitorName: alert?.visitor_name || alert?.name || NAMELESS_TYPES[alertType] || null,
+    visitorPhone: alert?.visitor_phone || null,
     cameraId: alert?.camera_id || null,
     cameraName: alert?.camera_name || null,
     where: [alert?.location_name, alert?.floor].filter(Boolean).join(' · '),
@@ -114,7 +121,7 @@ const extractAlerts = (responsePayload) => {
 };
 
 const OrganizationAlerts = ({
-  organizationId, activeTab = 'info', showActivityLog = true, onCloseSidebar, onAlertCountChange,
+  organizationId, activeTab = 'info', showActivityLog = true, onCloseSidebar, onOpenFullTab, onAlertCountChange,
   focusAlertId = null, onFocusDone, canClean = false,
 }) => {
   const { success, error: showError } = useToast();
@@ -140,6 +147,7 @@ const OrganizationAlerts = ({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState([]);
   const [cleaning, setCleaning] = useState(false);
+  const [assignModal, setAssignModal] = useState({ open: false, alert: null });
   const filtered = Boolean(category || from || to || query);
   const clearFilters = () => {
     setCategory(''); setFrom(''); setTo(''); setSearch(''); setQuery('');
@@ -477,6 +485,17 @@ const OrganizationAlerts = ({
                   {handlingAlertIds[alert.id] ? 'Saving…' : 'Mark as reviewed'}
                 </button>
               )}
+              {canAssignAlert(alert) && (
+                <button
+                  type="button"
+                  onClick={() => setAssignModal({ open: true, alert })}
+                  title="Register as Visitor/Employee or link to an existing person so cameras recognize them"
+                  className="inline-flex items-center gap-1 text-[0.7857rem] px-2 py-1 rounded border border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100"
+                >
+                  <UserPlus className="w-3 h-3" aria-hidden="true" />
+                  Identify
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -500,15 +519,28 @@ const OrganizationAlerts = ({
                 Camera detections and access issues
               </h3>
             </div>
-            {onCloseSidebar && (
-              <button
-                onClick={onCloseSidebar}
-                className="p-1.5 rounded-md text-ink-500 hover:text-ink-700 hover:bg-ink-100 transition-colors"
-                aria-label="Close alerts panel"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+            <div className="flex items-center gap-1 shrink-0">
+              {onOpenFullTab && (
+                <button
+                  type="button"
+                  onClick={onOpenFullTab}
+                  className="p-1.5 rounded-md text-brand-600 hover:text-brand-800 hover:bg-brand-50 transition-colors"
+                  aria-label="Open full Alerts tab"
+                  title="Open full Alerts tab (bulk actions & assignment)"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
+              )}
+              {onCloseSidebar && (
+                <button
+                  onClick={onCloseSidebar}
+                  className="p-1.5 rounded-md text-ink-500 hover:text-ink-700 hover:bg-ink-100 transition-colors"
+                  aria-label="Close alerts panel"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Which alerts to list */}
@@ -610,6 +642,18 @@ const OrganizationAlerts = ({
           onChange={setPreviewId}
           onReview={handleMarkHandled}
           reviewing={handlingAlertIds}
+        />
+
+        <AlertAssignModal
+          open={assignModal.open}
+          organizationId={organizationId}
+          alerts={assignModal.alert ? [assignModal.alert] : []}
+          initialMode="new_visitor"
+          onClose={() => setAssignModal({ open: false, alert: null })}
+          onAssigned={(result) => {
+            success(`Assigned to ${result?.person_name || 'person'}${result?.enrollment_started ? ' (face enrollment started)' : ''}.`);
+            loadAlerts({ silent: true });
+          }}
         />
       </>
     );
@@ -826,6 +870,7 @@ OrganizationAlerts.propTypes = {
   activeTab: PropTypes.string,
   showActivityLog: PropTypes.bool,
   onCloseSidebar: PropTypes.func,
+  onOpenFullTab: PropTypes.func,
   onAlertCountChange: PropTypes.func,
   focusAlertId: PropTypes.string,
   onFocusDone: PropTypes.func

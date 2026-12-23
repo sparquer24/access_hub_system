@@ -55,10 +55,12 @@ class AttendanceService:
             attendance.location_check_in = data['location']
         if data.get('device_info'):
             attendance.device_info = data['device_info']
-        if data.get('face_match_confidence'):
-            attendance.face_match_confidence = data['face_match_confidence']
-        if data.get('liveness_verified'):
-            attendance.liveness_verified = data['liveness_verified']
+        # A check-in through this API (web page, admin marking) is never
+        # face-verified: the browser does no face matching, so any
+        # face_match_confidence / liveness_verified it sends is ignored (ATT-06).
+        # Camera check-ins are recorded by AttendanceEventService instead.
+        attendance.face_match_confidence = None
+        attendance.liveness_verified = False
         
         db.session.flush()
         from .floor_log_service import FloorLogService

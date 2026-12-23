@@ -67,7 +67,7 @@ class NotificationService:
         return notif
 
     @staticmethod
-    def mark_alert_notifications_read(organization_id, alert_id):
+    def mark_alert_notifications_read(organization_id, alert_id, commit=True, emit=True):
         """
         An alert was reviewed: its bell notifications are done too, so the bell and
         the Alerts panel agree. Tells open bells (and desktop pop-ups) to clear them.
@@ -85,14 +85,16 @@ class NotificationService:
                 n.is_read = True
                 n.read_at = now
         # Commit the review and its bell state together, even for already-read alerts.
-        db.session.commit()
+        if commit:
+            db.session.commit()
         ids = [n.id for n in rows]
-        try:
-            payload = {'organization_id': organization_id, 'ids': ids, 'alert_id': str(alert_id)}
-            socketio.emit('notifications_read', payload, room=f'org_{organization_id}')
-            socketio.emit('notifications_read', payload, room=f'alerts_{organization_id}')
-        except Exception:
-            pass
+        if emit:
+            try:
+                payload = {'organization_id': organization_id, 'ids': ids, 'alert_id': str(alert_id)}
+                socketio.emit('notifications_read', payload, room=f'org_{organization_id}')
+                socketio.emit('notifications_read', payload, room=f'alerts_{organization_id}')
+            except Exception:
+                pass
         return ids
 
     @staticmethod

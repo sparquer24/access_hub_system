@@ -23,6 +23,11 @@ const SECTION_TIPS = {
     'Filter by person type or date to find a moment quickly.',
     'The Unauthorized tab shows people who were not allowed in an area.',
   ],
+  alerts: [
+    'Select one or more alerts to review in bulk or identify the same person together.',
+    'Assign unknown faces as a new Visitor or Employee, or link them to an existing person to enroll their face photo.',
+    'Check in newly assigned visitors immediately so cameras stop sending repeat unknown alerts.',
+  ],
   employees: [
     'Add an employee with a clear front-facing photo so cameras can recognise them.',
     '“Face not registered” means the photo couldn’t be used: try again with a sharper one.',

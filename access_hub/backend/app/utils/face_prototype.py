@@ -330,7 +330,8 @@ def decode_image_b64(img_b64):
     return np.array(pil)
 
 
-def enroll_photos(entity_id, photos_b64, url, id_key, logger, log_prefix, organization_id=None, result=None):
+def enroll_photos(entity_id, photos_b64, url, id_key, logger, log_prefix, organization_id=None, result=None,
+                  max_photos=None):
     """
     Build one prototype per usable photo and store them all for this person in a
     single request (replacing anything stored before). Photos without a usable face
@@ -342,7 +343,8 @@ def enroll_photos(entity_id, photos_b64, url, id_key, logger, log_prefix, organi
     across visitor/employee in the same organization.
     """
     result = result if result is not None else {}
-    photos_b64 = [p for p in photos_b64 if p][:MAX_ENROLL_PHOTOS]
+    cap = MAX_ENROLL_PHOTOS if max_photos is None else max(1, int(max_photos))
+    photos_b64 = [p for p in photos_b64 if p][:cap]
     result['photos'] = len(photos_b64)
 
     # Determine person_type from id_key

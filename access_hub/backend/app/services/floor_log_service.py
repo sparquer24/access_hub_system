@@ -758,6 +758,12 @@ class FloorLogService:
             camera = alert.camera
             if camera is not None and camera.notification_enabled is False:
                 return
+            # ALR-01: non-critical notifications are capped per organization per
+            # hour so a burst of stranger alerts can't bury the bell; the alerts
+            # themselves are all still recorded. Info alerts still notify: crowd
+            # mode raises person-only ("seen, no face") sightings as info on purpose.
+            if alert.severity != 'critical' and not FloorLogService._notification_allowed(alert.organization_id):
+                return
             where = alert.floor or (alert.location.name if alert.location else None) or 'site'
             name = alert_person_name(alert)
             unknown = alert.alert_type == 'unknown_visitor'
@@ -782,6 +788,32 @@ class FloorLogService:
             )
         except Exception:
             current_app.logger.exception('[FLOOR_LOG] alert notification failed')
+
+    @staticmethod
+    def _notification_allowed(organization_id):
+        """Count one non-critical alert notification for this organization's
+        current hour. False once the hourly cap is used up; the first refusal
+        sends a single "paused" notice pointing to the Alerts tab."""
+        import time
+        from ..utils.event_helpers import _hit
+        cap = int(current_app.config.get('ALERT_NOTIFY_MAX_PER_HOUR', 30) or 0)
+        if cap <= 0:
+            return True
+        bucket = int(time.time() // 3600)
+        count = _hit(f'ah:alert_notify:{organization_id}:{bucket}', 3600)
+        if count <= cap:
+            return True
+        if count == cap + 1:
+            from .notification_service import NotificationService
+            NotificationService.create_notification(
+                organization_id=organization_id,
+                type='security_alert',
+                title='Alert notifications paused for this hour',
+                message=f'More than {cap} alerts this hour. New alerts are still recorded; '
+                        'see the Alerts tab. Critical alerts are always notified.',
+                data={'alert_type': 'notification_cap', 'cap': cap},
+            )
+        return False
 
     # ── reading ─────────────────────────────────────────────────────────────
 

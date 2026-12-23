@@ -103,9 +103,10 @@ function AttendanceMarking() {
             const payload = {
                 employee_id: employeeId,
                 location: location,
-                face_match_confidence: 0.98, // fixed value: the browser does no face matching
-                liveness_verified: true,
+                // No face match or liveness here: the browser does neither, and
+                // the server records web check-ins as unverified.
                 device_info: {
+                    source: 'web',
                     userAgent: navigator.userAgent
                 }
             };

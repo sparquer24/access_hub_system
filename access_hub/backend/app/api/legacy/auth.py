@@ -6,10 +6,13 @@ These endpoints use server-side sessions instead of JWT tokens.
 from flask import Blueprint, jsonify, request, session
 from ...extensions import db, bcrypt
 from ...models import UserDetails
+from ...utils.event_helpers import rate_limit
+from ...utils import login_guard
 
 bp = Blueprint("auth_legacy", __name__)
 
 @bp.post("/api/login")
+@rate_limit('auth_login_legacy', 60, 300)
 def login():
     """
     Legacy login endpoint (session-based)
@@ -70,13 +73,19 @@ def login():
     if not login_id or not password:
         return jsonify({"message": "login_id/username and password required"}), 400
 
+    if login_guard.is_locked(login_id):
+        return jsonify({"message": login_guard.locked_message()}), 429
+
     user = UserDetails.query.filter_by(login_id=login_id).first()
     
     if not user or not user.is_active:
+        login_guard.record_failure(login_id)
         return jsonify({"message": "Invalid credentials"}), 401
 
     if not bcrypt.check_password_hash(user.password_hash, password):
+        login_guard.record_failure(login_id)
         return jsonify({"message": "Invalid credentials"}), 401
+    login_guard.clear(login_id)
 
     # Success → set server-side session for this client
     session["user_id"]  = user.id

@@ -464,6 +464,16 @@ class VisitorService:
             query = query.filter(AlertModel.alert_type == filters['alert_type'])
         if filters.get('alert_types'):
             query = query.filter(AlertModel.alert_type.in_(filters['alert_types']))
+        if filters.get('person_type'):
+            ptype = filters['person_type']
+            if ptype == 'unknown':
+                query = query.filter(AlertModel.visitor_id.is_(None), AlertModel.employee_id.is_(None))
+            elif ptype == 'visitor':
+                query = query.filter(AlertModel.visitor_id.isnot(None))
+            elif ptype == 'employee':
+                query = query.filter(AlertModel.employee_id.isnot(None))
+        if filters.get('severity'):
+            query = query.filter(AlertModel.severity == filters['severity'])
         if filters.get('start_utc'):
             query = query.filter(AlertModel.alert_time >= filters['start_utc'])
         if filters.get('end_utc'):

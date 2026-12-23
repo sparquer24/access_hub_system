@@ -67,6 +67,13 @@ def seed_all():
 
 
 @cli.command()
+def seed_crossing_geometry():
+    """Seed/update only crossing_geometry (lines, inside/outside areas, test walks)"""
+    from app.seeds.seed_crossing_geometry import seed_crossing_geometry as _run
+    _run()
+
+
+@cli.command()
 @click.option('--email', prompt=True, help='Super admin email')
 @click.option('--username', prompt=True, help='Super admin username')
 @click.option('--password', prompt=True, hide_input=True, confirmation_prompt=True, help='Super admin password')

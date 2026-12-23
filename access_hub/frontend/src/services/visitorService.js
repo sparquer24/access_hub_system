@@ -316,6 +316,22 @@ export const visitorService = {
     }
   },
 
+  bulkAcknowledgeAlerts: async (organizationId, ids) => {
+    const response = await api.post(
+      `${ORG_VISITOR_API_BASE}/${organizationId}/alerts/bulk-acknowledge`,
+      { ids }
+    );
+    return response.data;
+  },
+
+  assignAlerts: async (organizationId, payload) => {
+    const response = await api.post(
+      `${ORG_VISITOR_API_BASE}/${organizationId}/alerts/assign`,
+      payload
+    );
+    return response.data;
+  },
+
   /**
    * Update a visitor record
    * @param {string} organizationId - Organization ID
