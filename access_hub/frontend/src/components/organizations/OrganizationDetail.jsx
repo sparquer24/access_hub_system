@@ -6,7 +6,6 @@ import OrganizationInfo from './tabs/OrganizationInfo';
 import Loader from '../common/Loader';
 import OrganizationEmployees from './tabs/OrganizationEmployees';
 import OrganizationCameras from './tabs/OrganizationCameras';
-import OrganizationEntrances from './tabs/OrganizationEntrances';
 import OrganizationLocations from './tabs/OrganizationLocations';
 import OrganizationRules from './tabs/OrganizationRules';
 import OrganizationAlerts from './tabs/OrganizationAlerts';
@@ -25,8 +24,7 @@ import { socketService } from '../../services/socketService';
 import { getOrgModules, hasEmployeeDirectory, hasAlerts, hasPeopleModule, usesCameras } from '../../utils/modules';
 import {
   ArrowLeft, Edit2, Ban, CheckCircle, Building2, Bell, Home, Users, UserRoundCheck, CarFront, Camera, MapPin, ShieldCheck, Radio,
-  HelpCircle, LayoutDashboard, LayoutGrid, AlertTriangle, Settings, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound,
-  DoorOpen
+  HelpCircle, LayoutDashboard, LayoutGrid, AlertTriangle, Settings, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound
 } from 'lucide-react';
 
 // Plain-language menu. The ids are the URL segments (kept so old links still work);
@@ -39,8 +37,7 @@ const NAV_META = {
   visitors: { label: 'Visitors', hint: 'Check visitors in and out, and expect guests', icon: UserRoundCheck, group: 'people', shortLabel: 'Visitors' },
   lpr: { label: 'Vehicles', hint: 'Vehicles that came in or left, read from number plates', icon: CarFront, group: 'people', shortLabel: 'Vehicles' },
   events: { label: 'Events', hint: 'Events, registrations and QR check-in', icon: CalendarDays, group: 'people', shortLabel: 'Events' },
-  cameras: { label: 'Cameras', hint: 'Add cameras and check they are working', icon: Camera, group: 'setup', shortLabel: 'Cameras' },
-  entrances: { label: 'Entrances', hint: 'Where each camera\'s doorway is and which side is inside', icon: DoorOpen, group: 'setup', shortLabel: 'Entrances' },
+  cameras: { label: 'Cameras', hint: 'Add cameras, their door lines and security zones, and check they are working', icon: Camera, group: 'setup', shortLabel: 'Cameras' },
   locations: { label: 'Sites & Areas', hint: 'Gates, floors, and rooms your cameras watch', icon: MapPin, group: 'setup', shortLabel: 'Sites' },
   accounts: { label: 'Sign-in Accounts', hint: 'Usernames, passwords and roles of everyone who can sign in', icon: KeyRound, group: 'setup', shortLabel: 'Accounts' },
 };
@@ -209,7 +206,7 @@ const OrganizationDetail = ({
     if (modules.visitor_management) tabs.push({ id: 'visitors' });
     if (modules.lpr_integration) tabs.push({ id: 'lpr' });
     if (modules.event_management) tabs.push({ id: 'events' });
-    if (usesCameras(modules) && enabledFeatures.camera_integration !== false) tabs.push({ id: 'cameras' }, { id: 'entrances' });
+    if (usesCameras(modules) && enabledFeatures.camera_integration !== false) tabs.push({ id: 'cameras' });
     if (enabledFeatures.multi_location !== false) tabs.push({ id: 'locations' });
     // Always: every organization, whatever its modules, needs at least an admin login
     if (isSuperAdmin || hasRole('org_admin')) tabs.push({ id: 'accounts' });
@@ -633,13 +630,11 @@ const OrganizationDetail = ({
                     onSubTabChange={(subTabId) => setActiveTab('employees', subTabId)}
                   />
                 )}
-                {activeTab === 'entrances' && (
-                  <OrganizationEntrances organizationId={id} organization={organization} />
-                )}
                 {activeTab === 'cameras' && (
                   <OrganizationCameras
                     organizationId={id}
                     organization={organization}
+                    modules={modules}
                   />
                 )}
                 {activeTab === 'locations' && (

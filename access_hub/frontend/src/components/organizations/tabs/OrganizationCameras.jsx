@@ -1,19 +1,32 @@
 import React, { useState, useEffect, useCallback, useMemo, memo } from 'react';
-import { Modal, Form, Input, Select, InputNumber, Switch, Tooltip } from 'antd';
+import { Modal, Form, Input, Select, InputNumber, Switch, Tooltip, Drawer, Dropdown } from 'antd';
 import {
   camerasService,
   locationsService,
   CAMERA_TYPES,
   CAMERA_SOURCE_TYPES,
 } from '../../../services/organizationsService';
+import { entrancesService, CONFIG_STATUS } from '../../../services/entrancesService';
+import { accessRulesService, zoneType, ZONE_TONES, ZONE_TYPE_ORDER } from '../../../services/accessRulesService';
 import Loader from '../../common/Loader';
 import CameraLiveView from './CameraLiveView';
 import CameraPreview from '../cameras/CameraPreview';
 import CameraLogsDrawer from '../cameras/CameraLogsDrawer';
 import useCameraStatus from '../cameras/useCameraStatus';
 import { CONNECTION, PROCESSING, STAGE, ISSUE_STATES, timeAgo, formatDateTime } from '../cameras/cameraStatus';
+import EntranceCameraEditor from '../entrances/EntranceCameraEditor';
+import EntrancesPanel from '../entrances/EntrancesPanel';
+import CrossingsPanel from '../entrances/CrossingsPanel';
+import ConfigPill from '../entrances/StatusPill';
+import ZonesPanel from '../zones/ZonesPanel';
+import ZoneEditor, { faceCheckingOff } from '../zones/ZoneEditor';
+import ZoneBadge from '../zones/ZoneBadge';
 import { useToast } from '../../../contexts/ToastContext';
-import { Lock as LuLock, MonitorPlay, ScrollText, RotateCw } from 'lucide-react';
+import { useAuth } from '../../../contexts/AuthContext';
+import { hasAlerts } from '../../../utils/modules';
+import {
+  Lock as LuLock, MonitorPlay, ScrollText, RotateCw, DoorOpen, ShieldAlert, AlertTriangle, ListChecks, Siren, ChevronRight,
+} from 'lucide-react';
 import PaginationBar from '../../common/PaginationBar';
 import usePagination from '../../common/usePagination';
 import useStickyTableHead from '../../common/useStickyTableHead';
@@ -86,10 +99,84 @@ const StageToggle = ({ label, stage, enabled, disabled, onClick }) => {
 
 const iconBtn = 'w-8 h-8 inline-flex items-center justify-center rounded-lg text-fg-subtle transition-colors';
 
+// Doors & zones change only on edits; the door overview (camera health, crossings to review) is refreshed this often
+const DOORS_POLL_MS = 30000;
+const DRAWER_WIDTH = 'min(980px, 100vw)';
+
+/** Entry point to one of the camera-setup panels, with what it holds at a glance. */
+const SetupChip = ({ icon: Icon, title, text, tone = 'ink', onClick }) => {
+  const tones = {
+    ink: 'border-line bg-surface hover:border-brand-300 hover:bg-brand-50/60',
+    amber: 'border-amber-300 bg-amber-50 hover:bg-amber-100',
+    red: 'border-red-300 bg-red-50 hover:bg-red-100',
+  };
+  const iconTones = { ink: 'text-brand-700', amber: 'text-amber-700', red: 'text-red-600' };
+  return (
+    <button type="button" onClick={onClick}
+      className={`group inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors ${tones[tone]}`}>
+      <Icon className={`h-4 w-4 shrink-0 ${iconTones[tone]}`} />
+      <span className="min-w-0 truncate text-xs">
+        <span className="font-semibold text-fg">{title}</span>
+        {text && <span className="text-ink-600"> · {text}</span>}
+      </span>
+      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-400 group-hover:text-brand-700" />
+    </button>
+  );
+};
+
+/**
+ * Door line and zone of one camera, each a click away from its setup, plus a warning when
+ * either is in use while the camera can't check faces (switched off, Det or Rec off).
+ */
+const DoorAndZoneCell = ({ camera, door, zone, doorsOn, zonesOn, canEdit, zoneMenu, onDoor, onZonePick, onOpenZones }) => {
+  const doorRunning = !!door?.item?.config?.active_version;
+  const zoneOn = !!zone?.is_active;
+  const blind = (doorRunning || zoneOn) && faceCheckingOff(camera);
+  const zoneBadge = zone ? <ZoneBadge policy={zone.policy} name={zone.name} inactive={!zone.is_active} /> : null;
+  return (
+    <div className="flex min-w-[11rem] max-w-[16rem] flex-col items-start gap-1">
+      {doorsOn && (door ? (
+        <button type="button" onClick={() => onDoor(camera, door.entrance.id)} title="Door line: click to set up"
+          className="inline-flex max-w-full items-center gap-1.5 rounded text-xs hover:text-brand-700">
+          <DoorOpen className="h-3.5 w-3.5 shrink-0 text-ink-500" />
+          <span className="truncate font-medium text-ink-800">{door.entrance.name}</span>
+          <ConfigPill status={door.item.display_status} meta={CONFIG_STATUS} />
+        </button>
+      ) : canEdit ? (
+        <button type="button" onClick={() => onDoor(camera, null)}
+          className="text-xs font-medium text-brand-700 hover:underline">+ Door line</button>
+      ) : null)}
+      {zonesOn && (canEdit ? (
+        <Dropdown trigger={['click']}
+          menu={{
+            items: zoneMenu, selectable: true, selectedKeys: [zone?.id || 'none'],
+            onClick: ({ key }) => onZonePick(camera, key),
+          }}>
+          <button type="button" className="max-w-full text-left" aria-label={`Zone of ${camera.name}`}>
+            {zoneBadge || <span className="text-xs font-medium text-brand-700 hover:underline">+ Zone</span>}
+          </button>
+        </Dropdown>
+      ) : zoneBadge && (
+        <button type="button" className="max-w-full text-left" onClick={onOpenZones}>{zoneBadge}</button>
+      ))}
+      {blind && (
+        <Tooltip title="Switch the camera on and turn on Det and Rec: the door line and zone work only on recognized faces.">
+          <span className="inline-flex items-center gap-1 text-[0.7857rem] font-semibold text-red-600">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {doorRunning && zoneOn ? 'Face checking off: no attendance, no zone alerts'
+              : doorRunning ? 'Face checking off: door line records nothing' : 'Face checking off: no zone alerts'}
+          </span>
+        </Tooltip>
+      )}
+    </div>
+  );
+};
+
 /** One camera row. Memoized: a status poll re-renders only rows whose status changed. */
 const CameraRow = memo(({
   index, camera, status, now, busy,
   onLive, onLogs, onEdit, onDelete, onToggleEnabled, onToggleProcessing, onRestart,
+  showRules, door, zone, doorsOn, zonesOn, canEditRules, zoneMenu, onDoor, onZonePick, onOpenZones,
 }) => {
   const location = camera.location;
   const connection = status.connection_status || (camera.is_active ? 'offline' : 'disabled');
@@ -124,6 +211,12 @@ const CameraRow = memo(({
           {[location?.building, location?.floor && `Floor ${location.floor}`].filter(Boolean).join(' · ')}
         </div>
       </td>
+      {showRules && (
+        <td className="px-3 py-2.5">
+          <DoorAndZoneCell camera={camera} door={door} zone={zone} doorsOn={doorsOn} zonesOn={zonesOn}
+            canEdit={canEditRules} zoneMenu={zoneMenu} onDoor={onDoor} onZonePick={onZonePick} onOpenZones={onOpenZones} />
+        </td>
+      )}
       <td className="px-3 py-2.5">
         <StatusPill config={CONNECTION[connection]} fallback={CONNECTION.offline} />
         {status.error_message && (
@@ -200,8 +293,23 @@ const CameraRow = memo(({
 });
 CameraRow.displayName = 'CameraRow';
 
-const OrganizationCameras = ({ organizationId, organization }) => {
+const OrganizationCameras = ({ organizationId, organization, modules }) => {
   const { success, error: showError } = useToast();
+  const { hasRole, hasPermission } = useAuth();
+  // Door lines record attendance; zones raise alerts (Visitor Management or Access Control)
+  const doorsOn = !!modules?.employee_attendance;
+  const alertsModule = hasAlerts(modules);
+  const [zonesAllowed, setZonesAllowed] = useState(true); // false after a 403 (e.g. module or role)
+  const zonesOn = alertsModule && zonesAllowed;
+  const canEditRules = hasRole('super_admin') || hasRole('org_admin') || hasPermission('cameras', 'update');
+  const [overview, setOverview] = useState(null);   // doors with their cameras (entrances overview)
+  const [reviewCount, setReviewCount] = useState(0); // door crossings waiting for a decision
+  const [zones, setZones] = useState([]);
+  const [emergency, setEmergency] = useState(null);
+  const [panel, setPanel] = useState(null);           // 'doors' | 'crossings' | 'zones'
+  const [doorEditor, setDoorEditor] = useState(null); // {camera, entranceId}
+  const [zoneEditor, setZoneEditor] = useState(null); // {zone, preset}
+  const [filterRule, setFilterRule] = useState('all'); // all | door | zone
   const [cameras, setCameras] = useState([]);
   const [locations, setLocations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -279,6 +387,115 @@ const OrganizationCameras = ({ organizationId, organization }) => {
     fetchLocations();
   }, [fetchCameras, fetchLocations]);
 
+  // ── doors & zones ─────────────────────────────────────────────────────────
+
+  const loadDoors = useCallback(async () => {
+    if (!doorsOn) return;
+    try {
+      const res = await entrancesService.overview(organizationId);
+      setOverview(res.data);
+    } catch (e) { /* keep the last overview */ }
+    try {
+      const res = await entrancesService.crossings(organizationId, { status: 'uncertain', limit: 100 });
+      setReviewCount((res.data || []).length);
+    } catch (e) { /* keep the last count */ }
+  }, [organizationId, doorsOn]);
+
+  const loadZones = useCallback(async () => {
+    if (!alertsModule) return;
+    try {
+      const [list, state] = await Promise.all([
+        accessRulesService.listZones(organizationId),
+        accessRulesService.getEmergency(organizationId),
+      ]);
+      setZones(list.data?.zones || []);
+      setEmergency(state.data || null);
+      setZonesAllowed(true);
+    } catch (e) {
+      if (e?.response?.status === 403) setZonesAllowed(false);
+    }
+  }, [organizationId, alertsModule]);
+
+  useEffect(() => {
+    loadDoors();
+    const timer = setInterval(loadDoors, DOORS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [loadDoors]);
+
+  useEffect(() => { loadZones(); }, [loadZones]);
+
+  const doorByCamera = useMemo(() => {
+    const map = {};
+    (overview?.entrances || []).forEach((entrance) => (entrance.cameras || []).forEach((item) => {
+      map[item.camera.id] = { entrance, item };
+    }));
+    return map;
+  }, [overview]);
+
+  const zoneByCamera = useMemo(() => {
+    const map = {};
+    zones.forEach((z) => (z.camera_ids || []).forEach((id) => { map[id] = z; }));
+    return map;
+  }, [zones]);
+
+  const emergencyActive = !!(emergency?.active && emergency.until && new Date(emergency.until).getTime() > now);
+
+  // Strictest zones first in a camera's zone menu
+  const zoneMenu = useMemo(() => {
+    const sorted = [...zones].sort((a, b) => ZONE_TYPE_ORDER.indexOf(a.policy) - ZONE_TYPE_ORDER.indexOf(b.policy)
+      || a.name.localeCompare(b.name));
+    return [
+      ...(sorted.length ? [{
+        type: 'group',
+        label: 'Put this camera in',
+        children: sorted.map((z) => ({
+          key: z.id,
+          label: (
+            <span className="flex items-center gap-2">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${ZONE_TONES[zoneType(z.policy).tone].dot}`} />
+              <span>{z.name}</span>
+              <span className="text-xs text-ink-400">{zoneType(z.policy).label}</span>
+            </span>
+          ),
+        })),
+      }] : []),
+      { key: 'none', label: 'No zone (default rules)' },
+      { type: 'divider' },
+      { key: '__new', label: 'New zone with this camera…' },
+      { key: '__manage', label: 'Manage zones & alerts' },
+    ];
+  }, [zones]);
+
+  const openDoorEditor = useCallback((camera, entranceId) => setDoorEditor({ camera, entranceId }), []);
+  const openZones = useCallback(() => setPanel('zones'), []);
+
+  // Put a camera in a zone, or take it out (a camera is in one zone at most; the API moves it)
+  const setCameraZone = useCallback(async (cameraId, zoneId) => {
+    const current = zoneByCamera[cameraId];
+    if ((current?.id || null) === (zoneId || null)) return;
+    if (zoneId) {
+      const target = zones.find((z) => z.id === zoneId);
+      await accessRulesService.setZoneCameras(organizationId, zoneId, [...new Set([...(target?.camera_ids || []), cameraId])]);
+    } else if (current) {
+      await accessRulesService.setZoneCameras(organizationId, current.id, current.camera_ids.filter((id) => id !== cameraId));
+    }
+  }, [organizationId, zones, zoneByCamera]);
+
+  const handleZonePick = useCallback(async (camera, key) => {
+    if (key === '__manage') { setPanel('zones'); return; }
+    if (key === '__new') { setZoneEditor({ zone: null, preset: { policy: 'restricted', cameraIds: [camera.id] } }); return; }
+    const zoneId = key === 'none' ? null : key;
+    try {
+      await setCameraZone(camera.id, zoneId);
+      const zone = zones.find((z) => z.id === zoneId);
+      success(zone ? `${camera.name} is now in ${zoneType(zone.policy).label} · ${zone.name}` : `${camera.name} now follows the default rules`);
+      loadZones();
+    } catch (e) {
+      showError(e?.response?.status === 403 ? 'Only an administrator can change zones.'
+        : e?.response?.data?.message || 'Could not change the zone.');
+    }
+  }, [setCameraZone, zones, success, showError, loadZones]);
+
   const handleCreateCamera = () => {
     setEditingCamera(null);
     form.resetFields();
@@ -299,6 +516,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
       crowd_mode: false,
       detection_enabled: true,
       recognition_enabled: true,
+      zone_id: null,
       ...LIVE_VIEW_DEFAULTS,
     });
     setShowModal(true);
@@ -319,6 +537,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
       source_url: '',
       management_type: normalizedType,
       ...getManagementFlags(normalizedType),
+      zone_id: zoneByCamera[camera.id]?.id || null,
     });
     setShowModal(true);
   };
@@ -397,6 +616,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
   };
 
   const handleSubmit = async (values) => {
+    let savedCameraId = null;
     try {
       const managementFlags = getManagementFlags(values.management_type);
       const sourceConfig = {
@@ -436,6 +656,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
           overlay_show_confidence: values.overlay_show_confidence,
         };
         await camerasService.update(editingCamera.id, payload);
+        savedCameraId = editingCamera.id;
         success('Camera updated successfully!');
       } else {
         const payload = {
@@ -465,15 +686,28 @@ const OrganizationCameras = ({ organizationId, organization }) => {
           overlay_show_names: values.overlay_show_names,
           overlay_show_confidence: values.overlay_show_confidence,
         };
-        await camerasService.create(payload);
+        const created = await camerasService.create(payload);
+        savedCameraId = created?.data?.id || null;
         success('Camera created successfully!');
         setHasCreatePermission(true);
+      }
+
+      // The zone is kept by the access rules, not the camera: set it once the camera is saved
+      if (zonesOn && canEditRules && savedCameraId
+          && (values.zone_id || null) !== (zoneByCamera[savedCameraId]?.id || null)) {
+        try {
+          await setCameraZone(savedCameraId, values.zone_id || null);
+          loadZones();
+        } catch (zoneError) {
+          showError(`The camera was saved, but its zone could not be changed: ${zoneError?.response?.data?.message || 'please try again from the camera list.'}`);
+        }
       }
 
       setShowModal(false);
       form.resetFields();
       fetchCameras();
       refreshStatus();
+      loadDoors();
     } catch (error) {
       console.error('Error saving camera:', error);
       const statusCode = error.response?.status;
@@ -491,6 +725,10 @@ const OrganizationCameras = ({ organizationId, organization }) => {
     }
   };
 
+  // A door line or zone in use on a camera that can't check faces
+  const isBlind = useCallback((cam) => !!(doorByCamera[cam.id]?.item?.config?.active_version || zoneByCamera[cam.id]?.is_active)
+    && faceCheckingOff(cam), [doorByCamera, zoneByCamera]);
+
   const filteredCameras = useMemo(() => cameras.filter((cam) => {
     const term = searchTerm.toLowerCase();
     const matchesSearch = !term
@@ -505,12 +743,16 @@ const OrganizationCameras = ({ organizationId, organization }) => {
       (filterStatus === 'online' && connection === 'online') ||
       (filterStatus === 'issues' && ISSUE_STATES.has(connection));
     const matchesType = filterType === 'all' || cam.camera_type === filterType;
-    return matchesSearch && matchesStatus && matchesType;
-  }), [cameras, searchTerm, filterStatus, filterType, statusOf]);
+    const matchesRule = filterRule === 'all'
+      || (filterRule === 'door' && !!doorByCamera[cam.id])
+      || (filterRule === 'zone' && !!zoneByCamera[cam.id])
+      || (filterRule === 'blind' && faceCheckingOff(cam));
+    return matchesSearch && matchesStatus && matchesType && matchesRule;
+  }), [cameras, searchTerm, filterStatus, filterType, filterRule, statusOf, doorByCamera, zoneByCamera]);
 
   const { page, setPage, pageSize, setPageSize, total: cameraTotal, offset, pageItems: pagedCameras } = usePagination(filteredCameras, {
     initialPageSize: 25,
-    resetKey: `${searchTerm}|${filterStatus}|${filterType}`,
+    resetKey: `${searchTerm}|${filterStatus}|${filterType}|${filterRule}`,
   });
   const tableWrap = useStickyTableHead();
 
@@ -527,8 +769,30 @@ const OrganizationCameras = ({ organizationId, organization }) => {
 
   const logsCamera = cameras.find((c) => c.id === logsCameraId) || null;
 
+  const doors = overview?.entrances || [];
+  const doorLineCount = Object.keys(doorByCamera).length;
+  const doorText = doors.length
+    ? `${doors.length} door${doors.length === 1 ? '' : 's'}, ${doorLineCount} camera${doorLineCount === 1 ? '' : 's'} with a door line`
+    : 'not set up: count attendance only when people cross';
+  const zoneText = (() => {
+    if (emergencyActive) {
+      return `emergency: alerts paused until ${new Date(emergency.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    }
+    if (!zones.length) return 'none yet: alert on anyone in a red zone or restricted area';
+    const counts = ZONE_TYPE_ORDER.map((policy) => [policy, zones.filter((z) => z.policy === policy && z.is_active).length])
+      .filter(([, n]) => n > 0)
+      .map(([policy, n]) => `${n} ${zoneType(policy).nouns[n === 1 ? 0 : 1]}`);
+    const off = zones.filter((z) => !z.is_active).length;
+    return [...counts, off ? `${off} switched off` : null].filter(Boolean).join(', ');
+  })();
+  const blindCount = cameras.filter(isBlind).length;
+  const showRules = doorsOn || zonesOn;
+  const headers = ['#', 'Preview', 'Camera', 'Place', ...(showRules ? ['Door & zone'] : []),
+    'Connection', 'Face checking', 'Last picture', 'Last activity', 'Switched on', 'Actions'];
+
   const handleHeaderFilterChange = (value) => {
     setHeaderFilter(value);
+    setFilterRule(['door', 'zone', 'blind'].includes(value) ? value : 'all');
 
     switch (value) {
       case 'active':
@@ -639,6 +903,9 @@ const OrganizationCameras = ({ organizationId, organization }) => {
                   { value: 'check_in', label: 'Entry' },
                   { value: 'check_out', label: 'Exit' },
                   { value: 'cctv', label: 'CCTV' },
+                  ...(doorsOn ? [{ value: 'door', label: 'With a door line' }] : []),
+                  ...(zonesOn ? [{ value: 'zone', label: 'In a zone' }] : []),
+                  ...(showRules ? [{ value: 'blind', label: 'Face checking off' }] : []),
                 ]}
               />
             </div>
@@ -667,6 +934,29 @@ const OrganizationCameras = ({ organizationId, organization }) => {
             </div>
           </div>
         </div>
+        {showRules && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2.5 sm:px-5">
+            {doorsOn && (
+              <SetupChip icon={DoorOpen} title="Doors" text={doorText} onClick={() => setPanel('doors')} />
+            )}
+            {doorsOn && doors.length > 0 && (
+              <SetupChip icon={reviewCount ? AlertTriangle : ListChecks} tone={reviewCount ? 'amber' : 'ink'}
+                title={reviewCount ? `${reviewCount} crossing${reviewCount === 1 ? '' : 's'} to review` : 'Crossings'}
+                text={reviewCount ? null : 'nothing to review'} onClick={() => setPanel('crossings')} />
+            )}
+            {zonesOn && (
+              <SetupChip icon={emergencyActive ? Siren : ShieldAlert} tone={emergencyActive ? 'red' : 'ink'}
+                title="Zones & alerts" text={zoneText} onClick={() => setPanel('zones')} />
+            )}
+            {blindCount > 0 && (
+              <button type="button" onClick={() => handleHeaderFilterChange('blind')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600 hover:underline">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {blindCount} zone/door camera{blindCount === 1 ? '' : 's'} with face checking off
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Cameras Table */}
@@ -701,7 +991,7 @@ const OrganizationCameras = ({ organizationId, organization }) => {
             <table className="min-w-full">
               <thead className="bg-surface-muted border-b border-line sticky top-0 z-10">
                 <tr>
-                  {['#', 'Preview', 'Camera', 'Place', 'Connection', 'Face checking', 'Last picture', 'Last activity', 'Switched on', 'Actions'].map((h) => (
+                  {headers.map((h) => (
                     <th key={h} className="px-3 py-3 text-left text-xs font-semibold text-fg-subtle uppercase tracking-wider whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -722,6 +1012,16 @@ const OrganizationCameras = ({ organizationId, organization }) => {
                     onToggleEnabled={handleToggleStatus}
                     onToggleProcessing={handleToggleProcessing}
                     onRestart={handleRestart}
+                    showRules={showRules}
+                    door={doorByCamera[camera.id]}
+                    zone={zoneByCamera[camera.id]}
+                    doorsOn={doorsOn}
+                    zonesOn={zonesOn}
+                    canEditRules={canEditRules}
+                    zoneMenu={zoneMenu}
+                    onDoor={openDoorEditor}
+                    onZonePick={handleZonePick}
+                    onOpenZones={openZones}
                   />
                 ))}
               </tbody>
@@ -919,6 +1219,34 @@ const OrganizationCameras = ({ organizationId, organization }) => {
                     <Switch />
                   </Form.Item>
                 )}
+                {zonesOn && canEditRules && (
+                  <Form.Item
+                    name="zone_id"
+                    label="Security zone"
+                    className="md:col-span-2"
+                    extra={zones.length
+                      ? 'Who may be seen here. A red zone or restricted area raises an alert for anyone who is not allowed.'
+                      : 'No zones yet. Add them under "Zones & alerts" above the camera list.'}
+                  >
+                    <Select
+                      allowClear
+                      placeholder="No zone (default rules)"
+                      disabled={!zones.length}
+                      options={[...zones]
+                        .sort((a, b) => ZONE_TYPE_ORDER.indexOf(a.policy) - ZONE_TYPE_ORDER.indexOf(b.policy) || a.name.localeCompare(b.name))
+                        .map((z) => ({
+                          value: z.id,
+                          label: (
+                            <span className="flex items-center gap-2">
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${ZONE_TONES[zoneType(z.policy).tone].dot}`} />
+                              {z.name}
+                              <span className="text-xs text-ink-400">{zoneType(z.policy).label}{z.is_active ? '' : ' (switched off)'}</span>
+                            </span>
+                          ),
+                        }))}
+                    />
+                  </Form.Item>
+                )}
               </div>
             </div>
           </div>
@@ -1011,6 +1339,48 @@ const OrganizationCameras = ({ organizationId, organization }) => {
         onClose={() => setLogsCameraId(null)}
         onRestart={handleRestart}
         now={now}
+      />
+
+      {/* Camera setup panels: doors (door lines), crossings to review, zones & alerts */}
+      <Drawer open={panel === 'doors'} onClose={() => setPanel(null)} width={DRAWER_WIDTH} destroyOnHidden
+        title={<span className="inline-flex items-center gap-2"><DoorOpen className="h-5 w-5 text-brand-700" />Doors &amp; direction</span>}>
+        <EntrancesPanel organizationId={organizationId} overview={overview} locations={locations}
+          canEdit={canEditRules} onChanged={loadDoors} onSetUp={openDoorEditor} />
+      </Drawer>
+      <Drawer open={panel === 'crossings'} onClose={() => setPanel(null)} width={DRAWER_WIDTH} destroyOnHidden
+        title={<span className="inline-flex items-center gap-2"><ListChecks className="h-5 w-5 text-brand-700" />Door crossings</span>}>
+        <CrossingsPanel organizationId={organizationId} canEdit={canEditRules} onChanged={loadDoors} />
+      </Drawer>
+      <Drawer open={panel === 'zones'} onClose={() => setPanel(null)} width="min(860px, 100vw)" destroyOnHidden
+        title={<span className="inline-flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-brand-700" />Zones &amp; alerts</span>}>
+        <ZonesPanel organizationId={organizationId} zones={zones} cameras={cameras} emergency={emergency}
+          emergencyActive={emergencyActive} canEdit={canEditRules} onChanged={loadZones}
+          onEmergencyChange={setEmergency}
+          onEdit={(zone, preset) => setZoneEditor({ zone, preset })} />
+      </Drawer>
+
+      <EntranceCameraEditor
+        open={!!doorEditor}
+        organizationId={organizationId}
+        camera={doorEditor?.camera}
+        defaultEntranceId={doorEditor?.entranceId}
+        entrances={doors}
+        onClose={() => { setDoorEditor(null); loadDoors(); }}
+        onChanged={loadDoors}
+      />
+      <ZoneEditor
+        open={!!zoneEditor}
+        organizationId={organizationId}
+        zone={zoneEditor?.zone || null}
+        preset={zoneEditor?.preset}
+        cameras={cameras}
+        zones={zones}
+        modules={modules}
+        workingHours={organization?.working_hours}
+        canEdit={canEditRules}
+        onClose={() => setZoneEditor(null)}
+        onSaved={() => { setZoneEditor(null); loadZones(); }}
+        onRefresh={loadZones}
       />
     </div>
   );

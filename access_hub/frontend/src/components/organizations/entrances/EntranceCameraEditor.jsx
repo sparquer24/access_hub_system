@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Select, Slider, Button, Tabs, Tag, Checkbox, Empty, Popconfirm, Tooltip } from 'antd';
+import { Modal, Input, Select, Slider, Button, Tabs, Tag, Checkbox, Empty, Popconfirm, Tooltip } from 'antd';
 import {
   ArrowLeftRight, Eraser, Footprints, MousePointer2, PenLine, Play, Power, RefreshCw, Save, ShieldCheck,
   Square, Trash2, Undo2,
@@ -8,6 +8,7 @@ import { camerasService } from '../../../services/organizationsService';
 import { entrancesService, ENTRANCE_ROLES, CONFIG_STATUS, UNCERTAIN_REASONS } from '../../../services/entrancesService';
 import { useToast } from '../../../contexts/ToastContext';
 import StatusPill from './StatusPill';
+import { ENTRANCE_DEFAULTS } from './EntrancesPanel';
 
 // Drawing surface: coordinates are 0..1 of the frame, the SVG is VIEW_W wide
 const VIEW_W = 1000;
@@ -24,8 +25,8 @@ const EMPTY_CONFIG = {
 const TOOLS = [
   { id: 'select', label: 'Move', icon: MousePointer2, hint: 'Look only' },
   { id: 'line', label: 'Crossing line', icon: PenLine, hint: 'Click the two ends of the line people cross' },
-  { id: 'inside_zone', label: 'Inside zone', icon: Square, hint: 'Click the corners of the inside area, then Finish' },
-  { id: 'outside_zone', label: 'Outside zone', icon: Square, hint: 'Click the corners of the outside area, then Finish' },
+  { id: 'inside_zone', label: 'Inside area', icon: Square, hint: 'Click the corners of the inside area, then Finish' },
+  { id: 'outside_zone', label: 'Outside area', icon: Square, hint: 'Click the corners of the outside area, then Finish' },
   { id: 'walk', label: 'Test walk', icon: Footprints, hint: 'Click along the path someone walks, then add it as a test' },
 ];
 
@@ -83,6 +84,9 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
   const [live, setLive] = useState([]);
   const [liveSelected, setLiveSelected] = useState([]);
   const [history, setHistory] = useState([]);
+  const [addingDoor, setAddingDoor] = useState(false);
+  const [newDoorName, setNewDoorName] = useState('');
+  const [extraDoors, setExtraDoors] = useState([]);
 
   const H = VIEW_W / aspect;
   const savedDraft = useMemo(() => configFromServer(server?.config), [server]);
@@ -104,6 +108,8 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
       setServer(cfg);
       setDraft(configFromServer(cfg?.config));
       setEntranceId(cfg?.entrance_id || fallbackEntrance.current);
+      // No door to choose yet: start with naming one
+      setAddingDoor(!cfg?.entrance_id && !fallbackEntrance.current);
       setSamples((cfg?.validation_result?.samples || []).map(({ label, expected, points: p }) => ({ label, expected, points: p })));
     } catch (e) {
       showError(apiError(e, 'Could not load this camera’s configuration.'));
@@ -116,6 +122,8 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
       setPoints([]);
       setLive([]);
       setLiveSelected([]);
+      setNewDoorName('');
+      setExtraDoors([]);
       load();
     }
   }, [open, load]);
@@ -202,7 +210,7 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
 
   const finishZone = () => {
     if (points.length < 3) {
-      warning('A zone needs at least 3 corners.');
+      warning('An area needs at least 3 corners.');
       return;
     }
     setDraft((d) => ({ ...d, [tool]: points }));
@@ -247,9 +255,31 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
     }
   };
 
+  // A door made here appears in the parent's list only after its next refresh
+  const doorOptions = useMemo(() => {
+    const list = [...(entrances || [])];
+    extraDoors.forEach((d) => { if (!list.some((e) => e.id === d.id)) list.push(d); });
+    return list.map((e) => ({ value: e.id, label: e.name }));
+  }, [entrances, extraDoors]);
+
+  const createDoor = async () => {
+    const name = newDoorName.trim();
+    if (!name) {
+      showError('Give the door a name.');
+      return;
+    }
+    const res = await run(() => entrancesService.create(organizationId, { name, ...ENTRANCE_DEFAULTS }), `${name} added`);
+    const door = res?.data;
+    if (!door?.id) return;
+    setExtraDoors((list) => [...list, door]);
+    setEntranceId(door.id);
+    setAddingDoor(false);
+    setNewDoorName('');
+  };
+
   const save = () => {
     if (!entranceId) {
-      showError('Choose the entrance this camera watches.');
+      showError('Choose the door this camera watches, or add a new one.');
       return null;
     }
     return run(() => entrancesService.saveConfig(organizationId, camera.id, entranceId, draft),
@@ -284,7 +314,7 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
   const deactivate = () => run(() => entrancesService.deactivate(organizationId, camera.id),
     'Deactivated. The camera is back to its old check-in / check-out behaviour.');
   const removeConfig = async () => {
-    const res = await run(() => entrancesService.removeConfig(organizationId, camera.id), 'Removed from the entrance.');
+    const res = await run(() => entrancesService.removeConfig(organizationId, camera.id), 'Door line removed.');
     if (res) onClose?.();
   };
 
@@ -343,9 +373,25 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
   const drawPanel = (
     <div className="space-y-4">
       <div>
-        <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">Entrance</div>
-        <Select className="w-full" value={entranceId} onChange={setEntranceId} placeholder="Choose the entrance"
-          options={(entrances || []).map((e) => ({ value: e.id, label: e.name }))} />
+        <div className="mb-1 flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-ink-500">
+          <span>Door</span>
+          {!addingDoor && (
+            <button type="button" className="normal-case tracking-normal text-brand-700 hover:underline"
+              onClick={() => setAddingDoor(true)}>+ New door</button>
+          )}
+        </div>
+        {addingDoor ? (
+          <div className="flex gap-1.5">
+            <Input autoFocus size="middle" placeholder="e.g. Main Gate" maxLength={120} value={newDoorName}
+              onChange={(e) => setNewDoorName(e.target.value)} onPressEnter={createDoor} />
+            <Button type="primary" loading={busy} onClick={createDoor}>Add</Button>
+            {doorOptions.length > 0 && <Button onClick={() => { setAddingDoor(false); setNewDoorName(''); }}>Cancel</Button>}
+          </div>
+        ) : (
+          <Select className="w-full" value={entranceId} onChange={setEntranceId} placeholder="Choose the door"
+            options={doorOptions} />
+        )}
+        <p className="mt-1 text-xs text-ink-500">Cameras on the same door count one crossing once, not once per camera.</p>
       </div>
       <div>
         <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">What this camera records</div>
@@ -383,15 +429,15 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
         ))}
       </div>
       <div>
-        <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">Zones (optional)</div>
+        <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">Inside / outside areas (optional)</div>
         <p className="mb-2 text-xs text-ink-500">
-          With zones, a crossing also has to start in the outside zone and end in the inside zone. Zones alone (no line) work too.
+          With areas, a crossing also has to start in the outside area and end in the inside area. Areas alone (no line) work too.
         </p>
         <div className="flex flex-wrap gap-2">
           {['inside_zone', 'outside_zone'].map((key) => (draft[key] ? (
             <Button key={key} size="small" icon={<Eraser className="h-3.5 w-3.5" />}
               onClick={() => setDraft((d) => ({ ...d, [key]: null }))}>
-              Clear {key === 'inside_zone' ? 'inside' : 'outside'} zone
+              Clear {key === 'inside_zone' ? 'inside' : 'outside'} area
             </Button>
           ) : null))}
         </div>
@@ -521,7 +567,7 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
     <Modal open={open} onCancel={onClose} width={1180} footer={null} destroyOnHidden
       title={(
         <div className="flex items-center gap-3">
-          <span>{camera?.name}: direction setup</span>
+          <span>{camera?.name}: door line</span>
           <StatusPill status={status} meta={CONFIG_STATUS} />
           {server?.active_version && (
             <span className="text-xs font-normal text-ink-500">running v{server.active_version}{isTestRunning ? ` · draft v${server.version}` : ''}</span>
@@ -544,7 +590,7 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
             {points.length > 0 && (
               <Button size="small" icon={<Undo2 className="h-3.5 w-3.5" />} onClick={() => setPoints((p) => p.slice(0, -1))}>Undo point</Button>
             )}
-            {isZoneTool && points.length >= 3 && <Button size="small" type="primary" onClick={finishZone}>Finish zone</Button>}
+            {isZoneTool && points.length >= 3 && <Button size="small" type="primary" onClick={finishZone}>Finish area</Button>}
             {tool === 'walk' && points.length >= 2 && <Button size="small" type="primary" onClick={addWalk}>Add walk as {walkExpected}</Button>}
           </div>
           <div ref={surfaceRef} onClick={onSurfaceClick}
@@ -593,7 +639,7 @@ const EntranceCameraEditor = ({ open, organizationId, camera, entrances, default
         </div>
         <div className="flex flex-wrap gap-2">
           {server && !server.active_version && (
-            <Popconfirm title="Remove this camera from the entrance?" onConfirm={removeConfig}>
+            <Popconfirm title="Remove this camera's door line?" onConfirm={removeConfig}>
               <Button danger disabled={busy}>Remove</Button>
             </Popconfirm>
           )}

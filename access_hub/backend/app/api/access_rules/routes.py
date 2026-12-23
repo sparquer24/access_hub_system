@@ -116,6 +116,41 @@ def _zone_cameras(zone_ids):
     return out
 
 
+# Grants for one department / employee / visitor name it by id
+_SUBJECT_MODELS = {'department': Department, 'employee': Employee, 'visitor': OrganizationVisitor}
+
+
+def _grant_dicts(grants):
+    """Grants as dicts, each with `subject_name`: the department, employee or visitor it is for."""
+    wanted = {}
+    for g in grants:
+        if g.subject_type in _SUBJECT_MODELS and g.subject_id:
+            wanted.setdefault(g.subject_type, set()).add(g.subject_id)
+    names = {}
+    for subject_type, ids in wanted.items():
+        model = _SUBJECT_MODELS[subject_type]
+        name = model.full_name if subject_type == 'employee' else model.name
+        for subject_id, value in db.session.query(model.id, name).filter(model.id.in_(ids)).all():
+            names[(subject_type, subject_id)] = value
+    out = []
+    for g in grants:
+        item = g.to_dict()
+        item['subject_name'] = names.get((g.subject_type, g.subject_id))
+        out.append(item)
+    return out
+
+
+def _zone_grants(zone_ids):
+    """{zone id: [grant dict]} in the order they were added."""
+    out = {}
+    if zone_ids:
+        grants = (AccessGrant.query.filter(AccessGrant.zone_id.in_(zone_ids))
+                  .order_by(AccessGrant.created_at).all())
+        for item in _grant_dicts(grants):
+            out.setdefault(item['zone_id'], []).append(item)
+    return out
+
+
 def _apply_zone(zone, data, creating):
     if creating or 'name' in data:
         name = (data.get('name') or '').strip()
@@ -160,11 +195,17 @@ def _name_taken(org_id, name, zone_id=None):
 @jwt_required()
 @require_permission('cameras:read')
 def list_zones(org_id):
-    """Zones of an organization with their camera ids."""
+    """Zones of an organization with their camera ids and grants (who may enter)."""
     _guard(org_id)
     zones = AccessZone.query.filter_by(organization_id=org_id).order_by(AccessZone.name).all()
-    cameras = _zone_cameras([z.id for z in zones])
-    return success_response({'zones': [z.to_dict(cameras.get(z.id, [])) for z in zones]})
+    zone_ids = [z.id for z in zones]
+    cameras, grants = _zone_cameras(zone_ids), _zone_grants(zone_ids)
+    out = []
+    for z in zones:
+        item = z.to_dict(cameras.get(z.id, []))
+        item['grants'] = grants.get(z.id, [])
+        out.append(item)
+    return success_response({'zones': out})
 
 
 @bp.route('/<org_id>/access/zones', methods=['POST'])
@@ -191,7 +232,7 @@ def get_zone(org_id, zone_id):
     _guard(org_id)
     zone = _zone(org_id, zone_id)
     out = zone.to_dict(_zone_cameras([zone.id]).get(zone.id, []))
-    out['grants'] = [g.to_dict() for g in zone.grants.order_by(AccessGrant.created_at)]
+    out['grants'] = _grant_dicts(zone.grants.order_by(AccessGrant.created_at).all())
     return success_response(out)
 
 
@@ -259,7 +300,7 @@ def set_zone_cameras(org_id, zone_id):
 def list_grants(org_id, zone_id):
     _guard(org_id)
     zone = _zone(org_id, zone_id)
-    return success_response({'grants': [g.to_dict() for g in zone.grants.order_by(AccessGrant.created_at)]})
+    return success_response({'grants': _grant_dicts(zone.grants.order_by(AccessGrant.created_at).all())})
 
 
 @bp.route('/<org_id>/access/zones/<zone_id>/grants', methods=['POST'])
@@ -274,9 +315,8 @@ def create_grant(org_id, zone_id):
     subject_id = data.get('subject_id') or None
     subject_value = (data.get('subject_value') or '').strip() or None
 
-    by_id = {'department': Department, 'employee': Employee, 'visitor': OrganizationVisitor}
-    if subject_type in by_id:
-        model = by_id[subject_type]
+    if subject_type in _SUBJECT_MODELS:
+        model = _SUBJECT_MODELS[subject_type]
         if not subject_id or model.query.filter_by(id=subject_id, organization_id=org_id).first() is None:
             raise ValidationError(f'subject_id must be a {subject_type} of this organization')
         subject_value = None
@@ -297,7 +337,7 @@ def create_grant(org_id, zone_id):
     db.session.add(grant)
     db.session.commit()
     _audit('create', 'access_grant', grant.id, org_id, new=grant.to_dict())
-    return success_response(grant.to_dict(), 'Permission added', 201)
+    return success_response(_grant_dicts([grant])[0], 'Permission added', 201)
 
 
 @bp.route('/<org_id>/access/grants/<grant_id>', methods=['DELETE'])
