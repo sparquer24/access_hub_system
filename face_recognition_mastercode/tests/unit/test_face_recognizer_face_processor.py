@@ -500,3 +500,123 @@ class TestUnifiedPayloadFormat:
         assert result["status"] in ("unknown", "verifying", "no_face")
         deps.record_attendance_event.assert_not_called()
         deps.record_visitor_alert.assert_not_called()
+
+
+# ── learning faces from the cameras, night (IR) faces ────────────────────────
+
+COLOUR_FACE = np.zeros((112, 112, 3), dtype=np.uint8)
+COLOUR_FACE[:] = (60, 110, 190)  # BGR skin tone: plenty of colour
+IR_FACE = np.full((112, 112, 3), 130, dtype=np.uint8)
+IR_FACE[..., 2] = 136  # a faint tint, as IR pictures often have
+BBOX_NEXT_TO = [200, 150, 80, 90]  # one face width beside BBOX: crowded
+
+
+class TestCameraLearning:
+    @pytest.fixture
+    def learner(self, fp):
+        fp.learner = MagicMock(enabled=True)
+        fp.learner.offer.return_value = True
+        fp.learn_min_faces = 2
+        fp.aligner.align_with_landmarks.return_value = (COLOUR_FACE, LANDMARKS)
+        fp.embedder.get_embeddings.side_effect = lambda faces: np.ones((len(faces), 512), dtype=np.float32)
+        return fp.learner
+
+    @staticmethod
+    def _frames(fp, n, bboxes=(BBOX,), **meta):
+        """n more frames, 0.2 s apart, continuing after the frames already sent."""
+        meta = {"camera_id": "cam-1", "organization_id": "org-1", **meta}
+        start = getattr(fp, "_test_frames", 0)
+        for k in range(start, start + n):
+            _run(fp, _with_ts(AMS_ENTRY_ID, TS + 0.2 * k), list(bboxes), **meta)
+        fp._test_frames = start + n
+
+    def test_confirmed_track_is_offered_once(self, fp, deps, learner):
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 5)
+        assert learner.offer.call_count == 1
+        org, camera, identity, vector, lighting = learner.offer.call_args[0]
+        assert (org, camera, identity, lighting) == ("org-1", "cam-1", ("employee", "emp456"), "day")
+        assert np.isclose(np.linalg.norm(vector), 1.0)
+
+    def test_waits_for_enough_faces(self, fp, deps, learner):
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 1)
+        learner.offer.assert_not_called()
+        self._frames(fp, 2)
+        assert learner.offer.call_count == 1
+
+    def test_stranger_is_not_offered(self, fp, deps, learner):
+        self._frames(fp, 4)
+        learner.offer.assert_not_called()
+
+    def test_crowded_tracks_are_not_offered(self, fp, deps, learner):
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match("emp1"), _ams_match("emp2")][:len(e)]
+        self._frames(fp, 4, bboxes=(BBOX, BBOX_NEXT_TO))
+        learner.offer.assert_not_called()
+
+    def test_contradicted_track_is_not_offered(self, fp, deps, learner):
+        fp.learn_min_faces = 4
+        fp._recent_match = lambda *a, **k: None  # else short-term memory re-identifies the no-match face
+        fp.recognized_skip_seconds = 0  # check every face, also after confirmation
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 2)
+        deps.search_ams.side_effect = lambda e, org=None: [None] * len(e)  # a clear face that matched nobody
+        self._frames(fp, 1)
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 6)
+        learner.offer.assert_not_called()
+
+    def test_track_where_another_person_matched_is_not_offered(self, fp, deps, learner):
+        fp.min_votes, fp.min_agreement = 3, 0.6
+        fp.strong_votes = 0
+        fp.learn_min_faces = 3
+        answers = iter(["emp456", "emp999", "emp456", "emp456", "emp456", "emp456", "emp456", "emp456"])
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match(next(answers))] + [None] * (len(e) - 1)
+        self._frames(fp, 8)
+        learner.offer.assert_not_called()
+
+    def test_control_same_frames_without_other_person_are_offered(self, fp, deps, learner):
+        fp.min_votes, fp.min_agreement = 3, 0.6
+        fp.strong_votes = 0
+        fp.learn_min_faces = 3
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] + [None] * (len(e) - 1)
+        self._frames(fp, 8)
+        assert learner.offer.call_count == 1
+
+    def test_disabled_learner_is_never_called(self, fp, deps, learner):
+        learner.enabled = False
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 4)
+        learner.offer.assert_not_called()
+
+    def test_ir_track_is_learned_as_night(self, fp, deps, learner):
+        fp.aligner.align_with_landmarks.return_value = (IR_FACE, LANDMARKS)
+        deps.search_ams.side_effect = lambda e, org=None: [_ams_match()] * len(e)
+        self._frames(fp, 3)
+        assert learner.offer.call_args[0][4] == "night"
+
+
+class TestNightFaces:
+    def _embedded(self, fp):
+        return [f for call in fp.embedder.get_embeddings.call_args_list for f in call[0][0]]
+
+    def test_ir_face_is_embedded_in_grey_when_on(self, fp, deps):
+        fp.night_gray = True
+        fp.aligner.align_with_landmarks.return_value = (IR_FACE, LANDMARKS)
+        _run(fp, AMS_ENTRY_ID, [BBOX])
+        [face] = self._embedded(fp)
+        assert (face[..., 0] == face[..., 1]).all() and (face[..., 1] == face[..., 2]).all()
+
+    def test_ir_face_unchanged_when_off(self, fp, deps):
+        fp.night_gray = False
+        fp.aligner.align_with_landmarks.return_value = (IR_FACE, LANDMARKS)
+        _run(fp, AMS_ENTRY_ID, [BBOX])
+        [face] = self._embedded(fp)
+        assert face is IR_FACE
+
+    def test_colour_face_never_turned_grey(self, fp, deps):
+        fp.night_gray = True
+        fp.aligner.align_with_landmarks.return_value = (COLOUR_FACE, LANDMARKS)
+        _run(fp, AMS_ENTRY_ID, [BBOX])
+        [face] = self._embedded(fp)
+        assert face is COLOUR_FACE

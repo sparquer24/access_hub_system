@@ -1,9 +1,8 @@
 from fastapi import APIRouter, HTTPException
-from app.models.search import Data, SearchRequest
+from app.models.search import CameraVector, Data, SearchRequest
 from app.services.qdrant_handler import (
-    add_embedding, delete_person_vectors, single_retrieval, batch_retrieval
+    add_embedding, delete_person_vectors, single_retrieval, batch_retrieval, learn_camera_vector
 )
-from app.config import COLLECTION_NAME
 from app.utils.logger import setup_logger
 from datetime import datetime, timezone
 from typing import Optional
@@ -39,12 +38,28 @@ def add_embedding_endpoint(data: Data):
             person_type=data.person_type,
             vectors=data.vectors(),
             timestamp=timestamp,
-            organization_id=data.organization_id
+            organization_id=data.organization_id,
+            variants=data.vector_variants(),
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error adding embedding: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/embedding/camera")
+def add_camera_vector(data: CameraVector):
+    """
+    Offer a face a camera confirmed as this person; kept as an extra vector of theirs only
+    if it clearly matches their enrolled photos (see learn_camera_vector). Always 200:
+    {"stored": bool, "reason": "stored" | "refreshed" | "weak" | "ambiguous" | "disabled", ...}
+    """
+    try:
+        return learn_camera_vector(data.person_id, data.person_type, data.organization_id, data.camera_id,
+                                   data.lighting, data.embedding)
+    except Exception as e:
+        logger.error(f"Error storing camera vector for {data.person_type} {data.person_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

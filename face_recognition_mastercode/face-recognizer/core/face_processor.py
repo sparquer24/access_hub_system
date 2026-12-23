@@ -18,6 +18,8 @@ from core.recent_bodies import (  # type: ignore
     RecentBodies, body_view_blocked, describe_body_colors, estimate_body_box, extract_body_signature,
 )
 from core.recognition_stats import RecognitionStats  # type: ignore
+from core.night import is_ir, to_gray3  # type: ignore
+from core.camera_learning import CameraLearner  # type: ignore
 from core.entrance_monitor import EntranceMonitor  # type: ignore
 from config import (  # type: ignore
     MIN_FACE_SIZE, EVENT_COOLDOWN_SECONDS, UNKNOWN_COOLDOWN_SECONDS, EVENT_MIN_HITS, EVENT_WINDOW_SECONDS,
@@ -36,6 +38,8 @@ from config import (  # type: ignore
     UNKNOWN_RECHECK_SECONDS, RECHECK_GROWTH, RECHECK_HOPELESS_EYE_RATIO, FUSION_ENABLED, FUSION_MIN_FACES, FUSION_MAX_FACES, FUSION_MIN_VOTES,
     TRACK_EVENT_ONCE, RECOGNITION_STATS_SECONDS, UNKNOWN_SWAP_SIMILARITY,
     CROWD_FACE_DISTANCE, CROWD_RECHECK_SECONDS, FACE_BUDGET_MS, MIN_FACES_PER_FRAME,
+    NIGHT_GRAY_FACES, NIGHT_MAX_SATURATION,
+    CAMERA_LEARN_ENABLED, CAMERA_LEARN_MIN_FACES, CAMERA_LEARN_COOLDOWN_SECONDS, CAMERA_LEARN_URL,
 )
 from utils.logger import setup_logger  # type: ignore
 
@@ -139,6 +143,11 @@ class FaceProcessor:
             BODY_REID_THRESHOLD,
             BODY_REID_MARGIN,
         )
+        # IR faces turned grey before embedding; confirmed tracks taught to qdrant-api
+        self.night_gray = NIGHT_GRAY_FACES
+        self.night_max_saturation = NIGHT_MAX_SATURATION
+        self.learner = CameraLearner(CAMERA_LEARN_ENABLED, CAMERA_LEARN_URL, CAMERA_LEARN_COOLDOWN_SECONDS)
+        self.learn_min_faces = CAMERA_LEARN_MIN_FACES
         # Events wait this long for a better snapshot before they are sent (flush_events)
         self.snapshot_hold = SNAPSHOT_HOLD_SECONDS
         # Attendance from boundary crossings for cameras with an active entrance configuration
@@ -182,6 +191,9 @@ class FaceProcessor:
         crowded = self._crowded(boxes)
         if crowded:
             self.stats.add("crowded", len(crowded))
+            for i in crowded:
+                if tracks[i] is not None:
+                    tracks[i].ever_crowded = True
 
         aligned_faces = []  # (index, aligned, quality)
         snapshot_offers = {}  # index -> quality score; offered once we know whom the face matched
@@ -249,6 +261,11 @@ class FaceProcessor:
                     if body_vecs[i] is not None:
                         track.last_body_summary = describe_body_colors(image, bbox, person_bbox=p_box)
                 continue
+            track.judged_faces += 1
+            if is_ir(aligned, self.night_max_saturation):
+                track.ir_faces += 1
+                if self.night_gray:
+                    aligned = to_gray3(aligned)
             quality = assess(landmarks, aligned, **self.quality_limits)
             track.last_check_hopeless = (
                 quality.eye_distance < self.quality_limits["min_eye_distance"] * self.hopeless_eye_ratio)
@@ -273,6 +290,7 @@ class FaceProcessor:
         self._offer_snapshots(image, bboxes, tracks, snapshot_offers, voted)
         self._match_turned_bodies(project_name, meta, tracks, aligned_faces, body_vecs)
         self._remember(meta, tracks)
+        self._learn_camera_faces(meta, tracks)
         self._mark_verified(meta, tracks)
         for track in {t.id: t for t in tracks if t is not None}.values():
             if self._is_static(track) and not self._face_confirmed(track):
@@ -888,6 +906,7 @@ class FaceProcessor:
         if identity == UNKNOWN and weak_person == confirmed:
             return track
         track.contradictions += 1
+        track.ever_contradicted = True
         track.last_face_match = None  # the carried name no longer records events
         track.last_verified_at = None  # and every face is checked again, no skipping
         if track.contradictions < self.handover_faces:
@@ -976,6 +995,32 @@ class FaceProcessor:
                 if saved_bodies:
                     logger.info("[REMEMBER] %s=%s face + body saved (track %s, %s)",
                                 identity[0], identity[1], track.id, track.last_body_summary or "body=n/a")
+
+    def _learn_camera_faces(self, meta, tracks):
+        """
+        Offer the average face of each track that is clearly one person to qdrant-api as an
+        extra vector of theirs for this camera (core/camera_learning.py), once per track: confirmed
+        by its own faces and live, never next to another face (boxes swap there), no face on it
+        matched anyone else nor (once confirmed) nobody, and at least learn_min_faces good faces.
+        """
+        if not self.learner.enabled:
+            return
+        for track in {t.id: t for t in tracks if t is not None}.values():
+            if track.camera_learned or track.ever_crowded or track.ever_contradicted:
+                continue
+            identity = self._face_identity(track)
+            if identity is None or self._liveness(track) != "live":
+                continue
+            if set(track.known_counts(face_only=True)) - {identity}:
+                continue  # a face on this track matched someone else: maybe two people's faces
+            vector = track.fused_embedding(self.learn_min_faces)
+            if vector is None:
+                continue  # wait for more faces
+            track.camera_learned = True
+            lighting = "night" if track.judged_faces and track.ir_faces * 2 > track.judged_faces else "day"
+            if self.learner.offer(meta.get("organization_id"), meta.get("camera_id"), identity, vector, lighting):
+                logger.info("[TRACK %s] Offered %d faces of %s=%s to camera learning (%s)",
+                            track.id, len(track.fusion), identity[0], identity[1], lighting)
 
     def _search_everyone(self, embeddings, organization_id):
         """

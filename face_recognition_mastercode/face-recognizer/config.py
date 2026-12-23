@@ -261,6 +261,27 @@ CROWD_RECHECK_SECONDS = float(os.getenv("CROWD_RECHECK_SECONDS", 1.0))
 FACE_BUDGET_MS = float(os.getenv("FACE_BUDGET_MS", 250))
 MIN_FACES_PER_FRAME = int(os.getenv("MIN_FACES_PER_FRAME", 4))
 
+# ── Night (IR) faces (core/night.py) ─────────────────────────────────────────
+# A face with almost no colour (mean HSV saturation of its centre below NIGHT_MAX_SATURATION,
+# 0..255) is an IR picture: turned fully grey before it is embedded, the same way enrollment
+# makes its "night" vectors (backend ENROLL_VARIANTS). Off by default, like those vectors:
+# turn both on together.
+NIGHT_GRAY_FACES = os.getenv("NIGHT_GRAY_FACES", "false").lower() == "true"
+NIGHT_MAX_SATURATION = float(os.getenv("NIGHT_MAX_SATURATION", 20))
+
+# ── Learning faces from the cameras (core/camera_learning.py) ────────────────
+# A track confirmed by its own faces, never crowded or contradicted, offers the average of
+# its faces (at least CAMERA_LEARN_MIN_FACES) to qdrant-api as an extra vector of that person
+# for this camera; qdrant-api keeps it only if it clearly matches their enrolled photos (and
+# needs its own CAMERA_LEARN_ENABLED). At most one offer per person and camera per
+# CAMERA_LEARN_COOLDOWN_SECONDS. Off by default. A confirmed track stops collecting faces
+# (RECOGNIZED_SKIP_SECONDS), so a person confirmed from fewer faces than CAMERA_LEARN_MIN_FACES (a
+# strong match on 2 faces) isn't learned from: those faces already match well.
+CAMERA_LEARN_ENABLED = os.getenv("CAMERA_LEARN_ENABLED", "false").lower() == "true"
+CAMERA_LEARN_MIN_FACES = int(os.getenv("CAMERA_LEARN_MIN_FACES", 3))
+CAMERA_LEARN_COOLDOWN_SECONDS = float(os.getenv("CAMERA_LEARN_COOLDOWN_SECONDS", 600))
+CAMERA_LEARN_URL = os.getenv("CAMERA_LEARN_URL", QDRANT_API_URL.split("/retrieval")[0] + "/embedding/camera")
+
 # Recognition counters and stage timings are logged ("[STATS]") this often. 0 = never.
 RECOGNITION_STATS_SECONDS = float(os.getenv("RECOGNITION_STATS_SECONDS", 60))
 

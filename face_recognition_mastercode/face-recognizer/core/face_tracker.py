@@ -226,6 +226,13 @@ class Track:
         self.recorded = {}
         # Frame time the track was first confirmed as a person (for latency stats)
         self.confirmed_at = None
+        # Camera learning (core/camera_learning.py): faces judged / of them IR, whether another
+        # face was ever close by (boxes swap there), and whether this track was offered already
+        self.judged_faces = 0
+        self.ir_faces = 0
+        self.ever_crowded = False
+        self.camera_learned = False
+        self.ever_contradicted = False  # a clear face once matched nobody / someone else after confirmation
 
     # ── evidence ─────────────────────────────────────────────────────────
     def vote(self, identity, score=None, from_face=True):
