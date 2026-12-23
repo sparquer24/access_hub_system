@@ -12,7 +12,8 @@ if _fe_path not in sys.path:
     sys.path.insert(0, _fe_path)
 
 _ENV = ("CAMERA_ID", "CAMERA_NAME", "ORGANIZATION_ID", "ACCESS_HUB_URL", "INTERNAL_SERVICE_KEY",
-        "USE_WEBCAM", "MAX_FPS", "RTSP_STREAM", "CAMERA_CONFIG_JSON", "ORGANIZATION_CODE")
+        "USE_WEBCAM", "MAX_FPS", "RTSP_STREAM", "CAMERA_CONFIG_JSON", "ORGANIZATION_CODE",
+        "CAMERA_DECODE_THREADS")
 
 CAMERA = {
     "id": "3f1c-cam-uuid",
@@ -166,3 +167,14 @@ class TestManagedCamera:
         with caplog.at_level("INFO"):
             _load(monkeypatch, CAMERA_CONFIG_JSON=json.dumps(secret))
         assert "hunter2" not in caplog.text
+
+
+class TestDecodeThreads:
+    def test_two_threads_by_default(self, monkeypatch):
+        assert _load(monkeypatch).DECODE_THREADS == 2
+
+    def test_zero_keeps_the_decoder_default(self, monkeypatch):
+        assert _load(monkeypatch, CAMERA_DECODE_THREADS="0").DECODE_THREADS == 0
+
+    def test_negative_means_default(self, monkeypatch):
+        assert _load(monkeypatch, CAMERA_DECODE_THREADS="-3").DECODE_THREADS == 0

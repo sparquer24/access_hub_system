@@ -28,9 +28,13 @@ vectors are untested (no IR faces in that data). Turn on with ENROLL_VARIANTS=ni
 cctv,night) only after testing on your own cameras, then re-run scripts/reenroll_faces.py.
 """
 import base64
+import ctypes
+import gc
 import io
 import os
 import threading
+import time
+from contextlib import contextmanager
 
 import albumentations as A
 import cv2
@@ -49,18 +53,101 @@ _detector = None
 _embedder = None
 _aligner = None
 
+# The three models and their inference buffers hold about 800 MB of the backend's memory once
+# one enrollment or photo check has run, and used to keep it for good. They are dropped after
+# this many seconds without use and loaded again (about 2 s) by the next one. 0 = keep them.
+try:
+    MODEL_IDLE_SECONDS = max(0.0, float(os.environ.get("FACE_MODEL_IDLE_SECONDS", 600)))
+except ValueError:
+    MODEL_IDLE_SECONDS = 600.0
+_last_used = 0.0
+_in_use = 0           # calls inside _models_in_use(); the models are never dropped under them
+_reaper_running = False
+
+
+def _load_locked():
+    """Load what is missing (caller holds _lock); enrollments run in background threads."""
+    global _detector, _embedder, _aligner, _last_used
+    _last_used = time.monotonic()
+    if _detector is None:
+        _detector = ObjectDetector()
+    if _embedder is None:
+        _embedder = FaceEmbedder()
+    if _aligner is None:
+        _aligner = FaceAligner(providers=["CPUExecutionProvider"])
+    _start_reaper()
+    return _detector, _embedder, _aligner
+
 
 def _models():
-    """Lazy-load the models once; enrollments run in background threads."""
-    global _detector, _embedder, _aligner
+    """(detector, embedder, aligner), loaded on first use."""
     with _lock:
-        if _detector is None:
-            _detector = ObjectDetector()
-        if _embedder is None:
-            _embedder = FaceEmbedder()
-        if _aligner is None:
-            _aligner = FaceAligner(providers=["CPUExecutionProvider"])
-    return _detector, _embedder, _aligner
+        return _load_locked()
+
+
+@contextmanager
+def _models_in_use():
+    """The models, kept loaded until the block ends (the idle clock restarts then)."""
+    global _in_use, _last_used
+    with _lock:
+        models = _load_locked()
+        _in_use += 1
+    try:
+        yield models
+    finally:
+        with _lock:
+            _in_use -= 1
+            _last_used = time.monotonic()
+
+
+def _start_reaper():
+    """One daemon thread per load that drops the models once idle (caller holds _lock)."""
+    global _reaper_running
+    if _reaper_running or MODEL_IDLE_SECONDS <= 0:
+        return
+    _reaper_running = True
+    threading.Thread(target=_reap_when_idle, name="face-model-reaper", daemon=True).start()
+
+
+def _reap_when_idle():
+    global _reaper_running
+    check_every = min(60.0, max(1.0, MODEL_IDLE_SECONDS / 4))
+    while True:
+        time.sleep(check_every)
+        if release_idle_models():
+            break
+    with _lock:
+        _reaper_running = False
+        if _detector is not None:
+            # A call loaded them again while this thread was finishing: watch the new set
+            _start_reaper()
+
+
+def release_idle_models(now=None):
+    """
+    Drop the models when unused for MODEL_IDLE_SECONDS. True when nothing is loaded any more.
+    Never while a photo is being processed (_models_in_use); between the photos of one
+    enrollment the gap is seconds, far below the idle time.
+    """
+    global _detector, _embedder, _aligner
+    now = time.monotonic() if now is None else now
+    with _lock:
+        if _detector is None and _embedder is None and _aligner is None:
+            return True
+        if _in_use or now - _last_used < MODEL_IDLE_SECONDS:
+            return False
+        _detector = _embedder = _aligner = None
+    gc.collect()
+    _trim_heap()
+    return True
+
+
+def _trim_heap():
+    """Hand freed heap pages back to the OS (glibc keeps them otherwise: ~170 MB measured)."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass  # not glibc (Windows / macOS dev machines)
 
 
 def calculate_brightness_bgr(image_bgr):
@@ -189,7 +276,11 @@ def _main_face(frame_bgr):
     boxes are (x1, y1, x2, y2) in pixels; aligned and landmarks are None when the face has
     no usable landmarks, and everything is None / [] when there is no face.
     """
-    detector, _, aligner = _models()
+    with _models_in_use() as (detector, _, aligner):
+        return _main_face_with(detector, aligner, frame_bgr)
+
+
+def _main_face_with(detector, aligner, frame_bgr):
     # Photo checks run on request threads next to background enrollments; the YOLO
     # predictor isn't safe to call from several threads at once
     with _detect_lock:
@@ -291,7 +382,11 @@ def aligned_face_vectors(aligned, embedder, logger, log_prefix="[ENROLL]", turne
 
 def build_face_vectors(frame_rgb, logger, log_prefix="[ENROLL]", num_variants=25, variants=None, rng=None):
     """[(variant, L2-normalised (512,) vector)], photo first; [] if no usable face was found."""
-    _, embedder, _ = _models()
+    with _models_in_use() as (_, embedder, _):
+        return _build_face_vectors_with(embedder, frame_rgb, logger, log_prefix, num_variants, variants, rng)
+
+
+def _build_face_vectors_with(embedder, frame_rgb, logger, log_prefix, num_variants, variants, rng):
     frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
 
     aligned, landmarks, _, boxes = _main_face(frame_bgr)

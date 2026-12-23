@@ -17,6 +17,19 @@ x-backend-client: &backend-client
   INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?set INTERNAL_SERVICE_KEY in .env}
   ACCESS_HUB_URL: http://backend:5001
 
+# Container logs are rotated: Docker's json-file driver keeps them forever otherwise, so they
+# only ever grow on the server's disk. At most LOG_MAX_FILES x LOG_MAX_SIZE per container.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+    max-file: "${LOG_MAX_FILES:-5}"
+
+# Memory caps (*_MEM_LIMIT in .env). They are several times what each service uses (measured
+# with 4 cameras on 2026-12-23) and are there so one runaway container is restarted by Docker
+# instead of pushing the whole machine into swap or the kernel OOM killer (which picks any
+# process, e.g. the database or another app on the same server). Raise them with more cameras.
+
 services:
   # ---------------------------------------------------------------------------
   # Infrastructure
@@ -36,6 +49,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${POSTGRES_MEM_LIMIT:-2g}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
@@ -80,6 +95,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${DB_BACKUP_MEM_LIMIT:-1g}
 
   redis:
     image: redis:7
@@ -90,6 +107,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${REDIS_MEM_LIMIT:-1g}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -110,6 +129,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${RABBITMQ_MEM_LIMIT:-1g}
     healthcheck:
       # Wait for AMQP and the policies API. Running the Erlang CLI as root
       # during first boot can create .erlang.cookie before the broker does.
@@ -130,6 +151,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${QDRANT_MEM_LIMIT:-4g}
     healthcheck:
       # No curl in the image; bash /dev/tcp calls /readyz
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
@@ -147,6 +170,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${MEDIAMTX_MEM_LIMIT:-512m}
 
   qdrant_api:
     build:
@@ -170,6 +195,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${QDRANT_API_MEM_LIMIT:-1g}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]
       interval: 10s
@@ -211,6 +238,10 @@ services:
       # Camera-look copies of each enrollment photo: "", "night" or "cctv,night" (off by default;
       # re-run scripts/reenroll_faces.py after changing it)
       ENROLL_VARIANTS: "${ENROLL_VARIANTS:-}"
+      # Face models for enrollment / photo checks: CPU threads each (0 = all cores), and seconds
+      # unused after which they are unloaded (~600 MB back; 0 = keep them loaded)
+      FACE_MODEL_THREADS: "${FACE_MODEL_THREADS:-2}"
+      FACE_MODEL_IDLE_SECONDS: "${FACE_MODEL_IDLE_SECONDS:-600}"
       # Live view, camera health, previews and processing switches (db 2, shared with the pipeline)
       LIVE_VIEW_REDIS_URL: redis://redis:6379/2
       CAMERA_STATE_REDIS_URL: redis://redis:6379/2
@@ -261,6 +292,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${BACKEND_MEM_LIMIT:-3g}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health', timeout=5)"]
       interval: 15s
@@ -298,6 +331,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${FRONTEND_MEM_LIMIT:-512m}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 30s
@@ -316,6 +351,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${CERTBOT_MEM_LIMIT:-256m}
 
   # Legacy standalone registration worker. Opt-in:
   #   docker compose --profile legacy-registration up -d celery
@@ -345,6 +382,7 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
 
   # ---------------------------------------------------------------------------
   # Face recognition pipeline
@@ -380,6 +418,7 @@ services:
     networks:
       - accesshub_net
     restart: "no"
+    logging: *default-logging
 
   # One frame-extractor process per enabled camera, for every organization.
   # Camera changes in the web app apply within seconds (Redis control channel).
@@ -408,6 +447,8 @@ services:
       CAMERA_ORGANIZATION_IDS: "${CAMERA_ORGANIZATION_IDS:-}"
       # Cameras that appear together start this many seconds apart (150 cameras = ~40 s)
       CAMERA_START_STAGGER_SECONDS: "${CAMERA_START_STAGGER_SECONDS:-0.25}"
+      # Threads of each camera's H.264 decoder (0 = one per CPU, the old behaviour; 4K cameras may want 4)
+      CAMERA_DECODE_THREADS: "${CAMERA_DECODE_THREADS:-2}"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -418,6 +459,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${CAMERA_MANAGER_MEM_LIMIT:-6g}
 
   object_detector:
     build:
@@ -461,6 +504,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${DETECTOR_MEM_LIMIT:-2g}
 
   face_recognizer:
     build:
@@ -573,6 +618,8 @@ services:
     networks:
       - accesshub_net
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${RECOGNIZER_MEM_LIMIT:-3g}
 
 volumes:
   accesshub_postgres_data:

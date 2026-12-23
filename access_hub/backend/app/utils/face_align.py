@@ -21,6 +21,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+from app.utils.model_threads import session_options
+
 # ArcFace reference landmark positions in a 112x112 image:
 # left eye, right eye, nose tip, left mouth corner, right mouth corner.
 ARCFACE_REF_LANDMARKS = np.array(
@@ -117,7 +119,8 @@ class SCRFD:
     NUM_ANCHORS = 2
 
     def __init__(self, model_path, providers):
-        options = ort.SessionOptions()
+        # Thread cap + no spinning, as in the pipeline's copy (it uses ORT_THREADS)
+        options = session_options()
         # det_10g declares output shapes for a 640x640 input; running it at other sizes
         # works correctly but makes onnxruntime log a shape warning on every call.
         options.log_severity_level = 3

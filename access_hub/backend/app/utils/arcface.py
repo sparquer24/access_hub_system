@@ -3,6 +3,8 @@ import cv2
 import onnxruntime as ort
 import os
 
+from app.utils.model_threads import session_options
+
 # IMPORTANT: preprocessing must match face_recognition_mastercode/face-recognizer/services/arcface.py
 # exactly, otherwise enrollment and recognition embeddings are not comparable.
 
@@ -10,7 +12,7 @@ import os
 class FaceEmbedder:
     def __init__(self):
         model_path = os.path.join(os.path.dirname(__file__), "arc.onnx")
-        options = ort.SessionOptions()
+        options = session_options()
         # w600k_r50 declares a [1, 512] output; batched calls work correctly but make
         # onnxruntime log a shape warning on every call.
         options.log_severity_level = 3

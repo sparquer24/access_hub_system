@@ -17,7 +17,7 @@ _fr_path = str(Path(__file__).parents[2] / "face-recognizer")
 if _fr_path not in sys.path:
     sys.path.insert(0, _fr_path)
 
-from core.consumer import FrameProcessor, _loggable  # noqa: E402
+from core.consumer import FrameProcessor, _loggable, _log_results  # noqa: E402
 
 
 @pytest.fixture
@@ -382,3 +382,24 @@ class TestShardedConsumer:
         with pytest.raises(LeaseLost):
             tick()
         fp.face_processor.flush_events.assert_called_with()
+
+
+class TestPerFrameLog:
+    """Frames that found nothing are logged at DEBUG; at INFO they filled the container log."""
+
+    def test_frame_without_faces_is_debug(self, caplog):
+        with caplog.at_level("DEBUG", logger="FaceRecognizer"):
+            _log_results("cam_1", 1.0, [])
+            _log_results("cam_2", 2.0, [{"status": "no_face", "face_npy": None}])
+        assert [r.levelname for r in caplog.records] == ["DEBUG", "DEBUG"]
+
+    def test_frame_with_a_result_stays_info(self, caplog):
+        with caplog.at_level("DEBUG", logger="FaceRecognizer"):
+            _log_results("cam_1", 1.0, [{"status": "no_face"}, {"status": "recognized", "face_npy": [1, 2]}])
+        assert [r.levelname for r in caplog.records] == ["INFO"]
+        assert "recognized" in caplog.text and "face_npy" not in caplog.text
+
+    def test_nothing_built_when_debug_is_off(self, caplog):
+        with caplog.at_level("INFO", logger="FaceRecognizer"):
+            _log_results("cam_1", 1.0, [{"status": "no_face"}])
+        assert caplog.records == []
