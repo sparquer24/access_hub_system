@@ -12,6 +12,8 @@ import {
 import { QRCode } from 'antd';
 import moment from 'moment';
 import { kioskService } from '../services/kioskService';
+import HelpButton from '../components/help/HelpButton';
+import { useHelpPage } from '../components/help/HelpContext';
 
 export const VisitorKiosk = () => {
   const { orgCode } = useParams();
@@ -26,6 +28,7 @@ export const VisitorKiosk = () => {
 
   // Kiosk screens: 'welcome' | 'fast_pass' | 'walk_in' | 'success'
   const [screen, setScreen] = useState('welcome');
+  useHelpPage({ topic: 'kiosk', section: screen });
 
   // Fast-Pass state
   const [passInput, setPassInput] = useState('');
@@ -233,11 +236,14 @@ export const VisitorKiosk = () => {
           </div>
         </div>
 
-        <div className="text-right">
-          <div className="text-xl sm:text-2xl font-mono font-bold tracking-tight">
-            {moment(currentTime).format('hh:mm:ss A')}
+        <div className="flex items-center gap-3 sm:gap-5">
+          <HelpButton tone="light" />
+          <div className="text-right">
+            <div className="text-xl sm:text-2xl font-mono font-bold tracking-tight">
+              {moment(currentTime).format('hh:mm:ss A')}
+            </div>
+            <p className="text-xs text-slate-400">{moment(currentTime).format('dddd, MMMM D, YYYY')}</p>
           </div>
-          <p className="text-xs text-slate-400">{moment(currentTime).format('dddd, MMMM D, YYYY')}</p>
         </div>
       </header>
 

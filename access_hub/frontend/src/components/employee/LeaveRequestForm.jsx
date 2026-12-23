@@ -3,6 +3,8 @@ import { Modal, Form, Select, DatePicker, Input, Button, InputNumber } from 'ant
 import { leaveRequestsAPI } from '../../services/employeeServices';
 import { useToast } from '../../contexts/ToastContext';
 import moment from 'moment';
+import { useHelpFocus } from '../help/HelpContext';
+import { HelpLink } from '../help/HelpButton';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -10,6 +12,7 @@ const { RangePicker } = DatePicker;
 
 const LeaveRequestForm = ({ isOpen, onClose, onSuccess }) => {
     const { success, error: showError } = useToast();
+    useHelpFocus('leave.editor', isOpen);
     const [form] = Form.useForm();
     const [loading, setLoading] = useState(false);
     const [dateRange, setDateRange] = useState([null, null]);
@@ -109,7 +112,7 @@ const LeaveRequestForm = ({ isOpen, onClose, onSuccess }) => {
 
     return (
         <Modal
-            title="Apply for Leave"
+            title={<span className="inline-flex items-center gap-2">Apply for Leave<HelpLink /></span>}
             open={isOpen}
             onCancel={handleCancel}
             footer={null}

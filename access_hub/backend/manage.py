@@ -67,10 +67,17 @@ def seed_all():
 
 
 @cli.command()
-def seed_crossing_geometry():
+@click.option('--org', 'org_name', default='nikki', show_default=True,
+              help='Organization name (case does not matter)')
+@click.option('--in-camera', 'check_in_camera', default='Main Gate Check-In Cam',
+              show_default=True, help='Name of the check-in (ENTRY) camera')
+@click.option('--out-camera', 'check_out_camera', default='Main Gate Check-Out Cam',
+              show_default=True, help='Name of the check-out (EXIT) camera')
+def seed_crossing_geometry(org_name, check_in_camera, check_out_camera):
     """Seed/update only crossing_geometry (lines, inside/outside areas, test walks)"""
     from app.seeds.seed_crossing_geometry import seed_crossing_geometry as _run
-    _run()
+    if not _run(org_name, check_in_camera, check_out_camera):
+        raise SystemExit(1)
 
 
 @cli.command()

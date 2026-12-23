@@ -121,6 +121,7 @@ const OrganizationList = ({ showCreateButton = true, basePath = '/super-admin/or
             </div>
             {showCreateButton && (
               <button
+                data-help-target="organizations.add"
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-brand-600 text-white font-semibold rounded-xl hover:shadow-lg hover:shadow-brand-400/30 transition-all duration-300"
                 onClick={handleCreateOrganization}
               >

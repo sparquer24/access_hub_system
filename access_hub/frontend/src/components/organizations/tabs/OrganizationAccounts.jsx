@@ -14,6 +14,8 @@ import { useToast } from '../../../contexts/ToastContext';
 import { useAuth } from '../../../contexts/AuthContext';
 import { Button, Badge, EmptyState, Skeleton } from '../../ui';
 import { ACCOUNT_ROLES, roleMeta } from '../accountRoles';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 
 const EMPTY_FORM = { username: '', email: '', role: 'org_admin', login_enabled: true, passwordMode: 'generate', password: '' };
 
@@ -117,6 +119,7 @@ const AccountModal = ({ organizationId, account, open, isSelf, onClose, onSaved 
         <span className="inline-flex items-center gap-2">
           <KeyRound className="w-4 h-4 text-brand-600" />
           {isNew ? 'New sign-in account' : `Sign-in account · ${account.employee?.full_name || account.username}`}
+          <HelpLink />
         </span>
       )}
     >
@@ -203,6 +206,7 @@ const OrganizationAccounts = ({ organizationId, organization }) => {
   const [query, setQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [editing, setEditing] = useState(null); // account, 'new', or null
+  useHelpFocus('accounts.editor', Boolean(editing), { editing: Boolean(editing) && editing !== 'new' });
 
   const load = useCallback(async () => {
     try {
@@ -241,7 +245,7 @@ const OrganizationAccounts = ({ organizationId, organization }) => {
               Who can sign in to {organization?.name || 'this organization'}, with which role. Create logins for admins, managers and gate staff here.
             </p>
           </div>
-          <Button icon={UserPlus} iconPosition="left" onClick={() => setEditing('new')}>Add account</Button>
+          <Button icon={UserPlus} iconPosition="left" onClick={() => setEditing('new')} data-help-target="accounts.add">Add account</Button>
         </div>
       </div>
 

@@ -7,6 +7,7 @@ import { SubscriptionProvider } from './contexts/SubscriptionContext';
 import { ToastProvider } from './contexts/ToastContext';
 import RoutesV2 from './routes/RoutesV2';
 import Layout from './components/layout/Layout';
+import { HelpProvider } from './components/help/HelpContext';
 import './App.css';
 
 // Breakpoints at 0.75x so Row/Col/Grid switch at the same physical widths.
@@ -128,11 +129,13 @@ function App() {
           <AntdThemeBridge>
             <SubscriptionProvider>
               <ToastProvider>
-                <div className="App">
-                  <Layout>
-                    <RoutesV2 />
-                  </Layout>
-                </div>
+                <HelpProvider>
+                  <div className="App">
+                    <Layout>
+                      <RoutesV2 />
+                    </Layout>
+                  </div>
+                </HelpProvider>
               </ToastProvider>
             </SubscriptionProvider>
           </AntdThemeBridge>

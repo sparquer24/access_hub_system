@@ -27,6 +27,7 @@ import FeatureConfiguration, {
 } from './FeatureConfiguration';
 import { getTimezoneOptionsWith, getBrowserTimezone } from '../../utils/timezones';
 import { CredentialsView } from './tabs/OrganizationAccounts';
+import { useHelpPage } from '../help/HelpContext';
 
 const STEPS = [
   {
@@ -215,6 +216,7 @@ const OrganizationForm = () => {
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(isEditMode);
   const [step, setStep] = useState(0);
+  useHelpPage({ topic: 'sa.orgForm', section: steps[step]?.id });
   const [furthestStep, setFurthestStep] = useState(isEditMode ? steps.length - 1 : 0);
   const [touched, setTouched] = useState({});
   const [serverErrors, setServerErrors] = useState({});

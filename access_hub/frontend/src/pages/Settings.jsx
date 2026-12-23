@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { authAPI } from '../services/api';
+import { useHelpPage } from '../components/help/HelpContext';
 
 function Settings() {
   const { settings, updateSetting, isDarkMode } = useTheme();
@@ -35,6 +36,7 @@ function Settings() {
   });
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('general');
+  useHelpPage({ topic: 'account.settings', section: activeTab, goSection: setActiveTab });
 
   useEffect(() => {
     // Settings are loaded from localStorage via ThemeContext

@@ -51,15 +51,15 @@ const EventList = ({ orgId, organizationName, onOpen, onNew, onCheckIn }) => {
           <p className="text-sm text-fg-muted">Conferences, workshops and other events, with registration and QR check-in.</p>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-          <button type="button" onClick={() => setBranding(true)} className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto shrink-0"
+          <button type="button" onClick={() => setBranding(true)} data-help-target="events.branding" className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto shrink-0"
             title="Your logo and colours on event passes">
             <Palette className="h-4 w-4" aria-hidden="true" /> Pass branding
           </button>
-          <button type="button" onClick={() => setPayments(true)} className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto shrink-0"
+          <button type="button" onClick={() => setPayments(true)} data-help-target="events.payments" className="ah-btn ah-btn-md ah-btn-secondary w-full sm:w-auto shrink-0"
             title="Your UPI ID and GST, for paid registration types">
             <IndianRupee className="h-4 w-4" aria-hidden="true" /> Payments
           </button>
-          <button type="button" onClick={onNew} className="ah-btn ah-btn-md ah-btn-primary w-full sm:w-auto shrink-0">
+          <button type="button" onClick={onNew} data-help-target="events.new" className="ah-btn ah-btn-md ah-btn-primary w-full sm:w-auto shrink-0">
             <CalendarPlus className="h-4 w-4" aria-hidden="true" /> New event
           </button>
         </div>

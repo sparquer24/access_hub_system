@@ -3,6 +3,9 @@
 # crossing geometry (door lines, inside/outside areas, test walks), without the full seed.
 # Run after ./seed.sh. Works with the stack running (inside the backend) or stopped
 # (one-off backend container; only postgres is started).
+#   ./seed_crossing_geometry.sh                     # organization "nikki"
+#   ./seed_crossing_geometry.sh --org Nettlinx      # another organization
+#   ./seed_crossing_geometry.sh --org Nettlinx --in-camera "Gate In" --out-camera "Gate Out"
 source "$(dirname "$0")/tools/common.sh"
 
 echo "======================================================="
@@ -13,7 +16,7 @@ ensure_docker || exit 1
 set_compose_files
 
 if docker compose "${COMPOSE_FILES[@]}" ps --status running --services 2>/dev/null | grep -qx backend; then
-    docker compose "${COMPOSE_FILES[@]}" exec backend python manage.py seed-crossing-geometry
+    docker compose "${COMPOSE_FILES[@]}" exec backend python manage.py seed-crossing-geometry "$@"
     status=$?
 else
     echo "The backend is not running; seeding from a one-off backend container."
@@ -26,7 +29,7 @@ else
     # Background jobs off: this container only seeds.
     docker compose "${COMPOSE_FILES[@]}" run --rm --no-deps \
         -e CAMERA_HEALTH_SWEEP_SECONDS=0 -e EVENT_PAYMENT_SYNC_SECONDS=0 \
-        --entrypoint python backend manage.py seed-crossing-geometry
+        --entrypoint python backend manage.py seed-crossing-geometry "$@"
     status=$?
 fi
 

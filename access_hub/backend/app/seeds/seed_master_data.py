@@ -890,10 +890,19 @@ def _densify_walk(points, step=0.02):
     return out
 
 
-def create_entrances(organizations, locations, cameras):
+DEFAULT_CROSSING_ORG = "nikki"
+DEFAULT_CHECK_IN_CAMERA = "Main Gate Check-In Cam"
+DEFAULT_CHECK_OUT_CAMERA = "Main Gate Check-Out Cam"
+
+
+def create_entrances(organizations, locations, cameras, org_name=DEFAULT_CROSSING_ORG,
+                     check_in_camera=DEFAULT_CHECK_IN_CAMERA,
+                     check_out_camera=DEFAULT_CHECK_OUT_CAMERA):
     """
     Seed crossing_geometry (crossing lines, inside/outside areas, and test walks)
-    for 'nikki' cameras without touching Camera records or existing entrance settings.
+    for one organization's two main-gate cameras (default: 'nikki'), without touching
+    Camera records or existing entrance settings. Organization and camera names are
+    matched without regard to case or surrounding spaces.
 
     Note on schema mapping in crossing_geometry / CameraEntranceConfig:
       - entry points / entrances -> Entrance (only created if a camera has no entrance_id yet)
@@ -912,9 +921,14 @@ def create_entrances(organizations, locations, cameras):
 
     print("\n--- Creating / Updating Crossing Geometry & Test Walks ---")
 
-    nikki_org = next((o for o in organizations if o.name == "nikki"), None)
+    def _norm(name):
+        return (name or "").strip().lower()
+
+    nikki_org = next((o for o in organizations if _norm(o.name) == _norm(org_name)), None)
     if not nikki_org:
-        print("  [WARNING] 'nikki' organization not found, skipping entrance seeding")
+        names = ", ".join(sorted(o.name for o in organizations)) or "none"
+        print(f"  [WARNING] '{org_name}' organization not found, skipping entrance seeding")
+        print(f"            Organizations in this database: {names}")
         return [], []
 
     main_gate_location = next(
@@ -924,7 +938,7 @@ def create_entrances(organizations, locations, cameras):
 
     door_line_configs = [
         {
-            "camera_name": "Main Gate Check-In Cam",
+            "camera_name": check_in_camera,
             # Defaults used ONLY when the camera has no CameraEntranceConfig yet
             "defaults": {
                 "role": "ENTRY",
@@ -975,7 +989,7 @@ def create_entrances(organizations, locations, cameras):
             ],
         },
         {
-            "camera_name": "Main Gate Check-Out Cam",
+            "camera_name": check_out_camera,
             # Defaults used ONLY when the camera has no CameraEntranceConfig yet
             "defaults": {
                 "role": "EXIT",
@@ -1060,9 +1074,11 @@ def create_entrances(organizations, locations, cameras):
         return ent
 
     for item in door_line_configs:
-        camera = next((c for c in org_cameras if c.name == item["camera_name"]), None)
+        camera = next((c for c in org_cameras if _norm(c.name) == _norm(item["camera_name"])), None)
         if not camera:
-            print(f"  [WARNING] Camera not found for nikki: {item['camera_name']}")
+            names = ", ".join(sorted(c.name for c in org_cameras)) or "none"
+            print(f"  [WARNING] Camera not found for {nikki_org.name}: {item['camera_name']}")
+            print(f"            Cameras in {nikki_org.name}: {names}")
             continue
 
         existing_cfg = CameraEntranceConfig.query.filter_by(

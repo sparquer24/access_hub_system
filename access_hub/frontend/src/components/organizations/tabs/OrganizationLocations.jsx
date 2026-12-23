@@ -6,6 +6,8 @@ import {
 } from '../../../services/organizationsService';
 import Loader from '../../common/Loader';
 import { useToast } from '../../../contexts/ToastContext';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 import { DoorOpen as LuDoorOpen, Footprints as LuFootprints, MapPin as LuMapPin, Plus as LuPlus, RefreshCw as LuRefreshCw } from 'lucide-react';
 import PaginationBar from '../../common/PaginationBar';
 import usePagination from '../../common/usePagination';
@@ -19,6 +21,7 @@ const OrganizationLocations = ({ organizationId, organization }) => {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingLocation, setEditingLocation] = useState(null);
+  useHelpFocus('locations.editor', showModal, { editing: Boolean(editingLocation) });
   const [form] = Form.useForm();
   const { success, error: showError } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
@@ -259,6 +262,7 @@ const OrganizationLocations = ({ organizationId, organization }) => {
 
             <button
               onClick={handleCreateLocation}
+              data-help-target="locations.add"
               className="px-4 py-2.5 text-sm rounded-lg font-semibold transition-all duration-200 ease-out border bg-brand-600 text-white border-brand-600 hover:bg-brand-700 hover:border-brand-700 hover:shadow-lg hover:-translate-y-0.5"
             >
               <span className="inline-flex items-center gap-2">
@@ -375,8 +379,9 @@ const OrganizationLocations = ({ organizationId, organization }) => {
       {/* Create/Edit Modal */}
       <Modal
         title={
-          <div className="text-xl font-bold text-ink-900">
+          <div className="flex items-center gap-2 text-xl font-bold text-ink-900">
             {editingLocation ? 'Edit Site or Area' : 'Add a Site or Area'}
+            <HelpLink />
           </div>
         }
         open={showModal}

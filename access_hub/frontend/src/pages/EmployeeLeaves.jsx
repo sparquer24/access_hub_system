@@ -166,7 +166,7 @@ const EmployeeLeaves = () => {
             <h1 className="text-2xl font-bold mb-1">My Leave Requests</h1>
             <p className="text-ink-500">Manage and track your leave applications</p>
           </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsModalVisible(true)} size="large">
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsModalVisible(true)} size="large" data-help-target="leave.apply">
           Apply for Leave
         </Button>
       </div>

@@ -10,6 +10,8 @@ import {
   grantExpired, hoursText,
 } from '../../../services/accessRulesService';
 import ZoneBadge from './ZoneBadge';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 
 const apiError = (e, fallback) => (e?.response?.status === 403
   ? 'Only an administrator can change zones.'
@@ -91,6 +93,7 @@ const ZoneEditor = ({
   onClose, onSaved, onRefresh,
 }) => {
   const { success, error: showError } = useToast();
+  useHelpFocus('zones.editor', open, { editing: Boolean(zone) });
   const [form] = Form.useForm();
   const [grants, setGrants] = useState([]);
   const [removed, setRemoved] = useState([]);
@@ -373,6 +376,7 @@ const ZoneEditor = ({
         <div className="flex flex-wrap items-center gap-2">
           <span>{zone ? `Zone: ${zone.name}` : 'Add a zone'}</span>
           <ZoneBadge policy={policy} />
+          <HelpLink />
         </div>
       )}
       footer={(

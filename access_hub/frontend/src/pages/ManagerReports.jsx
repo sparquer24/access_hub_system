@@ -11,9 +11,11 @@ import {
 import { authService } from '../services/authService';
 import ReportCard from '../components/common/dashboard/StatCard';
 import { TaskReport } from '../components/tasks/TaskTime';
+import { useHelpPage } from '../components/help/HelpContext';
 
 function ManagerReports() {
   const [reportType, setReportType] = useState('attendance');
+  useHelpPage({ topic: 'manager.reports', section: reportType, goSection: setReportType });
   const [dateRange, setDateRange] = useState('this_month');
   const [loading, setLoading] = useState(false);
   const [reportData, setReportData] = useState(null);

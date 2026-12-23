@@ -5,6 +5,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { ChevronDown, User, Settings, LogOut, Menu, X, Moon, Sun, Globe } from 'lucide-react';
 import BrandLogo from '../brand/BrandMark';
 import NotificationBell from '../notifications/NotificationBell';
+import HelpButton from '../help/HelpButton';
 import { isChromelessRoute } from './chromelessRoutes';
 import { getDashboardRoute } from '../../utils/dashboardRoute';
 import { MODULES, getUserModules } from '../../utils/modules';
@@ -160,6 +161,7 @@ const Header = () => {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <HelpButton />
             <button
               type="button"
               onClick={toggleTheme}

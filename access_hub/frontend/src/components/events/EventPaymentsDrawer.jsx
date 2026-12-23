@@ -9,6 +9,8 @@ import { AlertCircle, Check, Copy, Info, ShieldCheck, Smartphone } from 'lucide-
 import { API_BASE } from '../../services/api';
 import { eventsService, apiFieldErrors, apiMessage } from '../../services/eventsService';
 import { copyText, fmtMoney, quote } from './eventUtils';
+import { useHelpFocus } from '../help/HelpContext';
+import { HelpLink } from '../help/HelpButton';
 
 const EMPTY = {
   payment_provider: 'UPI',
@@ -91,6 +93,7 @@ const Field = ({ id, label, optional, badge, onClear, cleared, help, error, chil
 );
 
 const EventPaymentsDrawer = ({ orgId, open, onClose, onSaved }) => {
+  useHelpFocus('events.payments', open);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
@@ -191,7 +194,7 @@ const EventPaymentsDrawer = ({ orgId, open, onClose, onSaved }) => {
   const webhookSecretBadge = formatSecretBadge(meta.gateway_webhook_secret_set, meta.gateway_webhook_secret_mask);
 
   return (
-    <Drawer open={open} onClose={onClose} width={Math.min(500, window.innerWidth)} title="Payments" destroyOnHidden
+    <Drawer open={open} onClose={onClose} width={Math.min(500, window.innerWidth)} title={<span className="inline-flex items-center gap-2">Payments<HelpLink /></span>} destroyOnHidden
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" className="ah-btn ah-btn-md ah-btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>

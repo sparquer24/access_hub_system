@@ -187,7 +187,7 @@ const LPRAlerts = () => {
 
             {tab === 'hotlist' && (
               <div className="grid grid-cols-1 xl:grid-cols-[22rem_1fr] gap-5 items-start">
-                <form onSubmit={submitHot} className="ah-card p-5 space-y-4">
+                <form onSubmit={submitHot} className="ah-card p-5 space-y-4" data-help-target="lpr.block">
                   <h2 className="ah-section-title"><Ban /> Block a vehicle</h2>
                   <div>
                     <label htmlFor="hot-plate" className="ah-label">Number plate *</label>
@@ -247,7 +247,7 @@ const LPRAlerts = () => {
 
             {tab === 'whitelist' && (
               <div className="grid grid-cols-1 xl:grid-cols-[22rem_1fr] gap-5 items-start">
-                <form onSubmit={submitWhite} className="ah-card p-5 space-y-4">
+                <form onSubmit={submitWhite} className="ah-card p-5 space-y-4" data-help-target="lpr.allow">
                   <h2 className="ah-section-title"><Crown /> Authorize a vehicle</h2>
                   <div>
                     <label htmlFor="w-plate" className="ah-label">Number plate *</label>

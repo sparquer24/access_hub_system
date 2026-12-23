@@ -11,6 +11,7 @@ import {
 import { authService } from '../services/authService';
 import { API_BASE } from '../services/api';
 import AttendanceCorrectionsList from '../components/attendance/AttendanceCorrectionsList';
+import { useHelpPage } from '../components/help/HelpContext';
 
 function ManagerLeaves() {
   const [leaveRequests, setLeaveRequests] = useState([]);
@@ -21,6 +22,7 @@ function ManagerLeaves() {
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [activeTab, setActiveTab] = useState('leaves'); // 'leaves' | 'attendance_corrections'
+  useHelpPage({ topic: 'manager.leaves', section: activeTab, goSection: setActiveTab });
 
   const fetchLeaveRequests = async () => {
     try {

@@ -32,6 +32,8 @@ import FaceStatusBadge from '../../common/FaceStatusBadge';
 import { BarChart3 as LuBarChart3, CheckCircle2 as LuCheckCircle2, Folder as LuFolder, Plus as LuPlus, RefreshCw as LuRefreshCw, Search as LuSearch, Users as LuUsers } from 'lucide-react';
 import PaginationBar from '../../common/PaginationBar';
 import useStickyTableHead from '../../common/useStickyTableHead';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -70,6 +72,7 @@ const OrganizationEmployees = ({
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState(null);
+  useHelpFocus('employees.form', showModal, { editing: Boolean(editingEmployee) });
   const [form] = Form.useForm();
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
@@ -1031,6 +1034,7 @@ const OrganizationEmployees = ({
             <div className="flex items-center gap-2">
               <button
                 onClick={handleCreateEmployee}
+                data-help-target="employees.add"
                 className="ah-btn ah-btn-primary ah-btn-sm"
                 title="Add Employee"
                 aria-label="Add Employee"
@@ -1614,7 +1618,7 @@ const OrganizationEmployees = ({
             title={
               <div className="py-1">
                 <div className="font-display text-xl font-bold text-fg leading-tight">
-                  {editingEmployee ? 'Edit Employee' : 'Add a New Employee'}
+                  {editingEmployee ? 'Edit Employee' : 'Add a New Employee'} <HelpLink className="ml-1 align-middle" />
                 </div>
                 {!editingEmployee && (
                   <p className="text-sm text-ink-500 mt-2">
