@@ -8,6 +8,7 @@ import { CalendarDays, LogIn } from 'lucide-react';
 import BrandLogo from '../../components/brand/BrandMark';
 import { useAuth } from '../../contexts/AuthContext';
 import { getDashboardRoute } from '../../utils/dashboardRoute';
+import HelpButton from '../../components/help/HelpButton';
 
 const PublicShell = ({ children, narrow = false, bottomBar = null }) => {
   const { user, isAuthenticated } = useAuth();
@@ -17,6 +18,7 @@ const PublicShell = ({ children, narrow = false, bottomBar = null }) => {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:h-16 lg:px-8">
           <Link to="/" aria-label="AccessHub home" className="shrink-0 rounded-xl"><BrandLogo size="md" /></Link>
           <nav className="flex items-center gap-1" aria-label="Events">
+            <HelpButton />
             <NavLink to="/events" end
               className={({ isActive }) => `inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors ${isActive ? 'bg-brand-50 text-brand-700' : 'text-fg-muted hover:bg-surface-muted hover:text-fg'}`}>
               <CalendarDays className="h-4 w-4" aria-hidden="true" /> Events

@@ -17,7 +17,7 @@ import OnSiteRoster from './tabs/OnSiteRoster';
 import OrganizationAccessControl from './tabs/OrganizationAccessControl';
 import OrganizationAccounts from './tabs/OrganizationAccounts';
 import OrganizationEvents from '../events/OrganizationEvents';
-import OrganizationHelp from './OrganizationHelp';
+import { useHelpFocus, useHelpOrgNav } from '../help/HelpContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { visitorService } from '../../services/visitorService';
@@ -25,7 +25,7 @@ import { socketService } from '../../services/socketService';
 import { getOrgModules, hasEmployeeDirectory, hasAlerts, hasPeopleModule, usesCameras } from '../../utils/modules';
 import {
   ArrowLeft, Edit2, Ban, CheckCircle, Building2, Bell, Users, UserRoundCheck, CarFront, Camera, MapPin, ShieldCheck, Radio,
-  HelpCircle, LayoutDashboard, LayoutGrid, AlertTriangle, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound
+  LayoutDashboard, LayoutGrid, AlertTriangle, MoreVertical, X, ChevronRight, XCircle, CalendarDays, KeyRound
 } from 'lucide-react';
 
 // Plain-language menu. The ids are the URL segments (kept so old links still work);
@@ -64,7 +64,6 @@ const OrganizationDetail = ({
   // Alert to point out in the panel (opened from a notification)
   const [focusAlertId, setFocusAlertId] = useState(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
   const scrollRef = useRef(null);
   const [alertCount, setAlertCount] = useState(0);
   const { user, hasRole } = useAuth();
@@ -218,6 +217,13 @@ const OrganizationDetail = ({
   };
 
   const availableTabs = getAvailableTabs();
+
+  // The Help panel (header) lists these sections and can jump to one
+  useHelpOrgNav(organization ? {
+    sections: availableTabs.map((tab) => ({ id: tab.id, ...NAV_META[tab.id] })),
+    go: (tabId, subTabId) => setActiveTab(tabId, subTabId),
+  } : null);
+  useHelpFocus('alerts.panel', isAlertSidebarOpen && alertsOn);
 
   const activeTabExists = availableTabs.some((tab) => tab.id === requestedTab);
   const activeTab = activeTabExists ? requestedTab : 'info';
@@ -394,27 +400,23 @@ const OrganizationDetail = ({
                 </button>
               )}
 
-              {/* Mobile Overflow Menu (Help, Edit, Turn off) */}
-              <div className="sm:hidden">
+              {/* Mobile Overflow Menu (Edit, Turn off) */}
+              {isSuperAdmin && <div className="sm:hidden">
                 <Dropdown
                   trigger={['click']}
                   placement="bottomRight"
                   menu={{
                     items: [
-                      ...(isSuperAdmin ? [{ key: 'edit', label: 'Edit organization', icon: <Edit2 className="w-4 h-4" /> }] : []),
-                      { key: 'help', label: showHelp ? 'Hide help' : 'Help & guide', icon: <HelpCircle className="w-4 h-4" /> },
-                      ...(isSuperAdmin
-                        ? [{
-                            key: 'toggle',
-                            label: organization.is_active ? 'Turn off organization' : 'Turn on organization',
-                            icon: organization.is_active ? <Ban className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />,
-                            danger: organization.is_active,
-                          }]
-                        : []),
+                      { key: 'edit', label: 'Edit organization', icon: <Edit2 className="w-4 h-4" /> },
+                      {
+                        key: 'toggle',
+                        label: organization.is_active ? 'Turn off organization' : 'Turn on organization',
+                        icon: organization.is_active ? <Ban className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />,
+                        danger: organization.is_active,
+                      },
                     ],
                     onClick: ({ key }) => {
                       if (key === 'edit') handleEdit();
-                      else if (key === 'help') setShowHelp((v) => !v);
                       else if (key === 'toggle') handleDisable();
                     },
                   }}
@@ -427,20 +429,10 @@ const OrganizationDetail = ({
                     <MoreVertical className="w-4 h-4" />
                   </button>
                 </Dropdown>
-              </div>
+              </div>}
 
               {/* Desktop / Tablet Actions */}
               <div className="hidden sm:flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowHelp(!showHelp)}
-                  className="ah-btn ah-btn-secondary ah-btn-sm w-9 h-9 px-0"
-                  aria-label={showHelp ? 'Hide help' : 'Show help'}
-                  title={showHelp ? 'Hide help' : 'Show help'}
-                >
-                  <HelpCircle className={`w-5 h-5 ${showHelp ? 'text-brand-600' : 'text-ink-500'}`} />
-                </button>
-
                 {isSuperAdmin && <button
                   type="button"
                   className="ah-btn ah-btn-secondary ah-btn-sm"
@@ -537,17 +529,6 @@ const OrganizationDetail = ({
         </aside>
         </>
       )}
-
-      {/* Help Panel (all screen sizes) */}
-      <OrganizationHelp
-        open={showHelp}
-        onClose={() => setShowHelp(false)}
-        activeTab={activeTab}
-        tabs={availableTabs}
-        navMeta={NAV_META}
-        onNavigate={(tabId) => setActiveTab(tabId)}
-        onEdit={isSuperAdmin ? handleEdit : undefined}
-      />
 
       {/* Desktop Left Navigation + Content (+ Alert panel on the right) */}
       <div className="lg:flex lg:items-start w-full">

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from 'antd';
+import { useHelpFocus } from '../help/HelpContext';
+import { HelpLink } from '../help/HelpButton';
 import { Clock, Send } from 'lucide-react';
 import { attendanceChangeRequestsAPI } from '../../services/employeeServices';
 import { useToast } from '../../contexts/ToastContext';
@@ -13,6 +15,7 @@ const REQUEST_TYPES = [
 
 const AttendanceCorrectionModal = ({ isOpen, onClose, record = null, onSuccess }) => {
   const { success, error: showError } = useToast();
+  useHelpFocus('correction.editor', isOpen);
   const [submitting, setSubmitting] = useState(false);
   const [requestType, setRequestType] = useState('time_correction');
   const [requestDate, setRequestDate] = useState('');
@@ -113,6 +116,7 @@ const AttendanceCorrectionModal = ({ isOpen, onClose, record = null, onSuccess }
         <span className="inline-flex items-center gap-2 text-base font-semibold text-fg">
           <Clock className="w-5 h-5 text-brand-600" />
           Request Attendance Correction
+          <HelpLink />
         </span>
       }
     >

@@ -15,6 +15,7 @@ import OrganizationVisitors from '../components/organizations/tabs/OrganizationV
 import OnSiteRoster from '../components/organizations/tabs/OnSiteRoster';
 import { Skeleton } from '../components/ui';
 import { getOrgModules, hasPeopleModule } from '../utils/modules';
+import { useHelpPage } from '../components/help/HelpContext';
 
 // Each tab needs one of the organization's modules
 const TABS = [
@@ -35,6 +36,15 @@ const SecurityGate = () => {
   const tabs = modules ? TABS.filter((t) => t.allowed(modules)) : TABS;
   // The preferred tab may belong to a module this site doesn't use
   const activeTab = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id || null);
+
+  // Help follows the gate tab and the vehicle / visitor sub-tab
+  useHelpPage({
+    topic: 'security.gate',
+    section: activeTab || undefined,
+    subsection: activeTab === 'vehicles' ? lprTab : activeTab === 'visitors' ? visitorTab : undefined,
+    goSection: (id) => setTab(id),
+    goSubsection: (id) => (activeTab === 'vehicles' ? setLprTab(id) : setVisitorTab(id)),
+  });
 
   useEffect(() => {
     if (!orgId) return;

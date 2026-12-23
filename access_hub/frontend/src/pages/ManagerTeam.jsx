@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { authService } from '../services/authService';
 import OnboardingQueue from '../components/onboarding/OnboardingQueue';
+import { useHelpPage } from '../components/help/HelpContext';
 import { API_BASE } from '../config';
 import { Video as LuVideo } from 'lucide-react';
 
@@ -25,7 +26,8 @@ function ManagerTeam() {
   const [filteredMembers, setFilteredMembers] = useState([]);
   const [cameras, setCameras] = useState([]);
   const [locations, setLocations] = useState([]);
-  const [activeTab, setActiveTab] = useState('team'); // 'team', 'cameras', 'locations'
+  const [activeTab, setActiveTab] = useState('team'); // 'team', 'onboarding', 'cameras', 'locations'
+  useHelpPage({ topic: 'manager.team', section: activeTab, goSection: setActiveTab });
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [loading, setLoading] = useState(true);

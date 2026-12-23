@@ -9,6 +9,8 @@ import { AlertCircle, ImagePlus, RotateCcw, Trash2 } from 'lucide-react';
 import { BrandMark } from '../brand/BrandMark';
 import { eventsService, apiFieldErrors, apiMessage, assetUrl } from '../../services/eventsService';
 import { initials, PASS, readableOn, readImageFile } from './passDesign';
+import { useHelpFocus } from '../help/HelpContext';
+import { HelpLink } from '../help/HelpButton';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -27,6 +29,7 @@ const ColorField = ({ id, label, value, fallback, onChange, error }) => (
 );
 
 const EventBrandingDrawer = ({ orgId, organizationName, open, onClose }) => {
+  useHelpFocus('events.branding', open);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
@@ -86,7 +89,7 @@ const EventBrandingDrawer = ({ orgId, organizationName, open, onClose }) => {
   const shownAccent = HEX.test(accent) ? accent : PASS.defaultAccent;
 
   return (
-    <Drawer open={open} onClose={onClose} width={Math.min(460, window.innerWidth)} title="Pass branding" destroyOnHidden
+    <Drawer open={open} onClose={onClose} width={Math.min(460, window.innerWidth)} title={<span className="inline-flex items-center gap-2">Pass branding<HelpLink /></span>} destroyOnHidden
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" className="ah-btn ah-btn-md ah-btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>

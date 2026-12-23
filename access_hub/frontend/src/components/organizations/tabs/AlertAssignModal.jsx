@@ -14,6 +14,7 @@ import { visitorService } from '../../../services/visitorService';
 import FaceAngleCapture from '../../common/FaceAngleCapture';
 import { toDataUrl } from '../../../utils/faceAngles';
 import { CCTV_ANGLE_OPTIONS, canAssignAlert, toImageSrc } from './alertUtils';
+import { HelpLink } from '../../help/HelpButton';
 
 const ANGLE_ICONS = {
   left: ArrowLeft,
@@ -431,6 +432,7 @@ const AlertAssignModal = ({
           <div>
             <h2 id="alert-assign-title" className="font-display text-lg font-bold text-ink-900">
               Identify {alerts.length === 1 ? 'Person from Alert' : `Person (${alerts.length} Selected Alerts)`}
+              <HelpLink className="ml-1 align-middle" />
             </h2>
             <p className="mt-0.5 text-xs text-ink-500">
               Register or link this person and enroll their face photo so cameras recognize them and stop sending repeat unknown alerts.

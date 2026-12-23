@@ -11,6 +11,7 @@ import { socketService } from '../../../services/socketService';
 import { useToast } from '../../../contexts/ToastContext';
 import Loader from '../../common/Loader';
 import AlertAssignModal from './AlertAssignModal';
+import { useHelpFocus } from '../../help/HelpContext';
 import {
   CATEGORIES,
   ENROLLMENT_BADGES,
@@ -59,6 +60,9 @@ const OrganizationAlertsTab = ({
   // Photo viewer & assignment modal
   const [previewId, setPreviewId] = useState(null);
   const [assignModal, setAssignModal] = useState({ open: false, alerts: [], mode: 'new_visitor' });
+  // Help explains the ticked alerts, then the Identify dialog when it opens
+  useHelpFocus('alerts.selection', selectedIds.length > 0, { count: selectedIds.length });
+  useHelpFocus('alerts.assign', assignModal.open);
   const [highlightId, setHighlightId] = useState(null);
 
   const requestId = useRef(0);
@@ -374,7 +378,7 @@ const OrganizationAlertsTab = ({
       </div>
 
       {/* Filters & Controls */}
-      <div className="rounded-xl border border-ink-200 bg-white p-3 space-y-3">
+      <div className="rounded-xl border border-ink-200 bg-white p-3 space-y-3" data-help-target="alerts.list">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div role="tablist" aria-label="Alert status" className="inline-flex rounded-lg bg-ink-100 p-0.5">
             {VIEWS.map((v) => (

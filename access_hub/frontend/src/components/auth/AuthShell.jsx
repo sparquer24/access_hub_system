@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ScanFace, Car, Building2, ShieldCheck, ArrowLeft } from 'lucide-react';
 import BrandLogo from '../brand/BrandMark';
+import HelpButton from '../help/HelpButton';
 
 const CAPABILITIES = [
   { icon: ScanFace, label: 'Hands-free attendance on your cameras' },
@@ -87,9 +88,12 @@ const AuthShell = ({ children }) => (
         <Link to="/" aria-label="AccessHub home" className="rounded-xl lg:invisible">
           <BrandLogo size="sm" />
         </Link>
-        <Link to="/" className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-sm font-medium text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors">
-          <ArrowLeft className="w-4 h-4" /> Back to home
-        </Link>
+        <div className="flex items-center gap-1">
+          <HelpButton />
+          <Link to="/" className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-sm font-medium text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors">
+            <ArrowLeft className="w-4 h-4" /> Back to home
+          </Link>
+        </div>
       </div>
       <div className="relative flex flex-1 items-center justify-center px-6 sm:px-10 py-10">
         <div className="w-full max-w-[28.5714rem]">{children}</div>

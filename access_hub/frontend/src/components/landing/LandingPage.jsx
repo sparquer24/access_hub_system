@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import BrandLogo from '../brand/BrandMark';
+import HelpButton from '../help/HelpButton';
 import ProductPreview from './ProductPreview';
 import { getDashboardRoute } from '../../utils/dashboardRoute';
 import DemoSection from './DemoSection';
@@ -322,6 +323,7 @@ const LandingPage = () => {
           </nav>
 
           <div className="flex items-center gap-2">
+            <HelpButton />
             {!isAuthenticated && (
               <Link to="/login" className="hidden sm:inline-flex ah-btn ah-btn-ghost ah-btn-sm">Sign in</Link>
             )}

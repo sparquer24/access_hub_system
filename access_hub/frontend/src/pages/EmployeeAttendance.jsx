@@ -18,6 +18,7 @@ import EmployeeAttendanceCalendar from '../components/organizations/tabs/Employe
 import StatCard from '../components/common/dashboard/StatCard';
 import AttendanceCorrectionModal from '../components/attendance/AttendanceCorrectionModal';
 import AttendanceCorrectionsList from '../components/attendance/AttendanceCorrectionsList';
+import { useHelpPage } from '../components/help/HelpContext';
 import { ClipboardList } from 'lucide-react';
 
 function EmployeeAttendance() {
@@ -36,6 +37,7 @@ function EmployeeAttendance() {
     attendanceRate: 0
   });
   const [viewType, setViewType] = useState('list'); // 'list' | 'calendar' | 'corrections'
+  useHelpPage({ topic: 'employee.attendance', section: viewType, goSection: setViewType });
   const [correctionModalOpen, setCorrectionModalOpen] = useState(false);
   const [selectedRecordForCorrection, setSelectedRecordForCorrection] = useState(null);
 

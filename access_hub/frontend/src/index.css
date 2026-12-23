@@ -366,6 +366,21 @@ html {
   to { transform: rotate(360deg); }
 }
 
+/* Help "Show me": outlines the real button for a moment (never moves it) */
+@keyframes ah-help-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(var(--ah-brand) / 0.45); }
+  50% { box-shadow: 0 0 0 10px rgb(var(--ah-brand) / 0); }
+}
+.ah-help-spotlight {
+  outline: 3px solid rgb(var(--ah-brand) / 0.9) !important;
+  outline-offset: 3px;
+  animation: ah-help-pulse 0.85s ease-out 3;
+  scroll-margin: 6rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ah-help-spotlight { animation: none; }
+}
+
 .animate-fade-in { animation: ah-fade-in 0.5s var(--ah-ease) both; }
 .animate-fade-in-delay { animation: ah-fade-in 0.5s var(--ah-ease) 0.15s both; }
 .animate-slide-up { animation: ah-slide-up 0.5s var(--ah-ease) both; }

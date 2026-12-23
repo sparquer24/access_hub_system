@@ -23,6 +23,8 @@ import ZoneEditor, { faceCheckingOff } from '../zones/ZoneEditor';
 import ZoneBadge from '../zones/ZoneBadge';
 import { useToast } from '../../../contexts/ToastContext';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 import { hasAlerts } from '../../../utils/modules';
 import {
   Lock as LuLock, MonitorPlay, ScrollText, RotateCw, DoorOpen, ShieldAlert, AlertTriangle, ListChecks, Siren, ChevronRight,
@@ -104,7 +106,7 @@ const DOORS_POLL_MS = 30000;
 const DRAWER_WIDTH = 'min(980px, 100vw)';
 
 /** Entry point to one of the camera-setup panels, with what it holds at a glance. */
-const SetupChip = ({ icon: Icon, title, text, tone = 'ink', onClick }) => {
+const SetupChip = ({ icon: Icon, title, text, tone = 'ink', onClick, helpTarget }) => {
   const tones = {
     ink: 'border-line bg-surface hover:border-brand-300 hover:bg-brand-50/60',
     amber: 'border-amber-300 bg-amber-50 hover:bg-amber-100',
@@ -112,7 +114,7 @@ const SetupChip = ({ icon: Icon, title, text, tone = 'ink', onClick }) => {
   };
   const iconTones = { ink: 'text-brand-700', amber: 'text-amber-700', red: 'text-red-600' };
   return (
-    <button type="button" onClick={onClick}
+    <button type="button" onClick={onClick} data-help-target={helpTarget}
       className={`group inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors ${tones[tone]}`}>
       <Icon className={`h-4 w-4 shrink-0 ${iconTones[tone]}`} />
       <span className="min-w-0 truncate text-xs">
@@ -322,6 +324,11 @@ const OrganizationCameras = ({ organizationId, organization, modules }) => {
   const [headerFilter, setHeaderFilter] = useState('all');
   const [hasCreatePermission, setHasCreatePermission] = useState(true);
   const [liveCamera, setLiveCamera] = useState(null);
+  // Help explains whatever is open: the camera form, live view, or a setup panel
+  useHelpFocus('cameras.editor', showModal, { editing: Boolean(editingCamera) });
+  useHelpFocus('cameras.live', Boolean(liveCamera));
+  useHelpFocus(panel ? `cameras.${panel}` : null, Boolean(panel));
+  useHelpFocus('cameras.doors', Boolean(doorEditor));
   const [logsCameraId, setLogsCameraId] = useState(null);
   const [busy, setBusy] = useState({}); // camera id -> true while a toggle is saving
   const liveViewEnabled = Form.useWatch('live_view_enabled', form);
@@ -910,7 +917,7 @@ const OrganizationCameras = ({ organizationId, organization, modules }) => {
               />
             </div>
 
-            <div className="group relative shrink-0">
+            <div className="group relative shrink-0" data-help-target="cameras.add">
               <button
                 onClick={handleCreateCamera}
                 disabled={!hasCreatePermission}
@@ -937,16 +944,16 @@ const OrganizationCameras = ({ organizationId, organization, modules }) => {
         {showRules && (
           <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2.5 sm:px-5">
             {doorsOn && (
-              <SetupChip icon={DoorOpen} title="Doors" text={doorText} onClick={() => setPanel('doors')} />
+              <SetupChip icon={DoorOpen} title="Doors" text={doorText} onClick={() => setPanel('doors')} helpTarget="cameras.doors" />
             )}
             {doorsOn && doors.length > 0 && (
               <SetupChip icon={reviewCount ? AlertTriangle : ListChecks} tone={reviewCount ? 'amber' : 'ink'}
                 title={reviewCount ? `${reviewCount} crossing${reviewCount === 1 ? '' : 's'} to review` : 'Crossings'}
-                text={reviewCount ? null : 'nothing to review'} onClick={() => setPanel('crossings')} />
+                text={reviewCount ? null : 'nothing to review'} onClick={() => setPanel('crossings')} helpTarget="cameras.crossings" />
             )}
             {zonesOn && (
               <SetupChip icon={emergencyActive ? Siren : ShieldAlert} tone={emergencyActive ? 'red' : 'ink'}
-                title="Zones & alerts" text={zoneText} onClick={() => setPanel('zones')} />
+                title="Zones & alerts" text={zoneText} onClick={() => setPanel('zones')} helpTarget="cameras.zones" />
             )}
             {blindCount > 0 && (
               <button type="button" onClick={() => handleHeaderFilterChange('blind')}
@@ -1036,7 +1043,7 @@ const OrganizationCameras = ({ organizationId, organization, modules }) => {
         title={
           <div className="py-1">
             <div className="font-display text-xl font-bold text-fg leading-tight">
-              {editingCamera ? 'Edit Camera' : 'Add a Camera'}
+              {editingCamera ? 'Edit Camera' : 'Add a Camera'} <HelpLink className="ml-1 align-middle" />
             </div>
             {!editingCamera && (
               <p className="text-sm text-ink-500 mt-2">
@@ -1343,16 +1350,16 @@ const OrganizationCameras = ({ organizationId, organization, modules }) => {
 
       {/* Camera setup panels: doors (door lines), crossings to review, zones & alerts */}
       <Drawer open={panel === 'doors'} onClose={() => setPanel(null)} width={DRAWER_WIDTH} destroyOnHidden
-        title={<span className="inline-flex items-center gap-2"><DoorOpen className="h-5 w-5 text-brand-700" />Doors &amp; direction</span>}>
+        title={<span className="inline-flex items-center gap-2"><DoorOpen className="h-5 w-5 text-brand-700" />Doors &amp; direction<HelpLink /></span>}>
         <EntrancesPanel organizationId={organizationId} overview={overview} locations={locations}
           canEdit={canEditRules} onChanged={loadDoors} onSetUp={openDoorEditor} />
       </Drawer>
       <Drawer open={panel === 'crossings'} onClose={() => setPanel(null)} width={DRAWER_WIDTH} destroyOnHidden
-        title={<span className="inline-flex items-center gap-2"><ListChecks className="h-5 w-5 text-brand-700" />Door crossings</span>}>
+        title={<span className="inline-flex items-center gap-2"><ListChecks className="h-5 w-5 text-brand-700" />Door crossings<HelpLink /></span>}>
         <CrossingsPanel organizationId={organizationId} canEdit={canEditRules} onChanged={loadDoors} />
       </Drawer>
       <Drawer open={panel === 'zones'} onClose={() => setPanel(null)} width="min(860px, 100vw)" destroyOnHidden
-        title={<span className="inline-flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-brand-700" />Zones &amp; alerts</span>}>
+        title={<span className="inline-flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-brand-700" />Zones &amp; alerts<HelpLink /></span>}>
         <ZonesPanel organizationId={organizationId} zones={zones} cameras={cameras} emergency={emergency}
           emergencyActive={emergencyActive} canEdit={canEditRules} onChanged={loadZones}
           onEmergencyChange={setEmergency}

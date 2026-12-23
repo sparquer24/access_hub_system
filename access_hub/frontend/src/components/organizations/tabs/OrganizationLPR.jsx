@@ -525,6 +525,7 @@ const OrganizationLPR = ({
                 </button>
                 <button
                   onClick={() => setActiveSubTab("manualEntry")}
+                  data-help-target="lpr.manual"
                   className="px-4 py-2 bg-brand-600 text-white border border-brand-600 rounded-lg shadow-sm text-sm font-semibold hover:bg-brand-700 flex items-center gap-2"
                 >
                   <span>+</span> Manual Entry / Inspection

@@ -19,6 +19,8 @@ import { employeesService, locationsService } from '../../../services/organizati
 import Loader from '../../common/Loader';
 
 import { useToast } from '../../../contexts/ToastContext';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 import PaginationBar from '../../common/PaginationBar';
 import usePagination from '../../common/usePagination';
 import useStickyTableHead from '../../common/useStickyTableHead';
@@ -58,6 +60,7 @@ const VisitorPreRegistration = ({ organizationId, organization }) => {
   // Modals
 
   const [showRegisterModal, setShowRegisterModal] = useState(false);
+  useHelpFocus('visitors.expected.editor', showRegisterModal);
 
   const [showPassModal, setShowPassModal] = useState(false);
 
@@ -407,6 +410,8 @@ const VisitorPreRegistration = ({ organizationId, organization }) => {
             type="button"
 
             onClick={openRegisterModal}
+
+            data-help-target="visitors.expected.add"
 
             className="inline-flex items-center gap-1.5 px-4 py-2 bg-brand-600 text-white rounded-lg hover:bg-brand-700 transition text-xs font-semibold shadow-sm"
 
@@ -761,7 +766,7 @@ const VisitorPreRegistration = ({ organizationId, organization }) => {
 
       <Modal
 
-        title={<div className="text-base font-bold text-gray-900">Add Expected Visitor</div>}
+        title={<div className="flex items-center gap-2 text-base font-bold text-gray-900">Add Expected Visitor<HelpLink /></div>}
 
         open={showRegisterModal}
 

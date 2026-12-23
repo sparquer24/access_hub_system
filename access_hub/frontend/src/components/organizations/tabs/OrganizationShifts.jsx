@@ -5,6 +5,8 @@ import { Edit, Trash2, Plus, Calendar, Clock, Moon } from 'lucide-react';
 import { shiftsService, holidaysService } from '../../../services/organizationsService';
 import Loader from '../../common/Loader';
 import { useToast } from '../../../contexts/ToastContext';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 import PaginationBar from '../../common/PaginationBar';
 import usePagination from '../../common/usePagination';
 import useStickyTableHead from '../../common/useStickyTableHead';
@@ -52,6 +54,8 @@ const OrganizationShifts = ({ organizationId, organization }) => {
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [editingHoliday, setEditingHoliday] = useState(null);
   const [holidayForm] = Form.useForm();
+  useHelpFocus('shifts.editor', showShiftModal, { editing: Boolean(editingShift) });
+  useHelpFocus('holidays.editor', showHolidayModal, { editing: Boolean(editingHoliday) });
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
 
   // ===================== FETCH SHIFTS =====================
@@ -284,6 +288,7 @@ const OrganizationShifts = ({ organizationId, organization }) => {
           {activeTab === 'shifts' ? (
             <button
               onClick={openCreateShift}
+              data-help-target="shifts.add"
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-brand-600 text-white rounded-lg hover:bg-brand-700 transition shadow-sm text-sm font-medium"
             >
               <Plus className="w-4 h-4" /> Add Shift
@@ -291,6 +296,7 @@ const OrganizationShifts = ({ organizationId, organization }) => {
           ) : (
             <button
               onClick={openCreateHoliday}
+              data-help-target="holidays.add"
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-brand-600 text-white rounded-lg hover:bg-brand-700 transition shadow-sm text-sm font-medium"
             >
               <Plus className="w-4 h-4" /> Add Holiday
@@ -548,7 +554,7 @@ const OrganizationShifts = ({ organizationId, organization }) => {
 
       {/* ======================= SHIFT MODAL ======================= */}
       <Modal
-        title={<div className="text-lg font-bold text-gray-900">{editingShift ? 'Edit Shift' : 'Create Shift'}</div>}
+        title={<div className="flex items-center gap-2 text-lg font-bold text-gray-900">{editingShift ? 'Edit Shift' : 'Create Shift'}<HelpLink /></div>}
         open={showShiftModal}
         onCancel={() => { setShowShiftModal(false); shiftForm.resetFields(); }}
         footer={null}
@@ -617,7 +623,7 @@ const OrganizationShifts = ({ organizationId, organization }) => {
 
       {/* ======================= HOLIDAY MODAL ======================= */}
       <Modal
-        title={<div className="text-lg font-bold text-gray-900">{editingHoliday ? 'Edit Holiday' : 'Add Holiday'}</div>}
+        title={<div className="flex items-center gap-2 text-lg font-bold text-gray-900">{editingHoliday ? 'Edit Holiday' : 'Add Holiday'}<HelpLink /></div>}
         open={showHolidayModal}
         onCancel={() => { setShowHolidayModal(false); holidayForm.resetFields(); }}
         footer={null}

@@ -180,7 +180,7 @@ export default function OnboardingQueue({ organizationId, onApproved }) {
               ? `${counts.submitted} ${counts.submitted === 1 ? 'application needs' : 'applications need'} your review.`
               : 'You are up to date on reviews.'}</p>
           </div>
-          <button type="button" className="ob-primary" onClick={() => { setError(''); setScreen('invite'); }}>＋ Invite employee</button>
+          <button type="button" className="ob-primary" data-help-target="onboarding.invite" onClick={() => { setError(''); setScreen('invite'); }}>＋ Invite employee</button>
         </div>
         <section className="ob-panel" style={{ marginTop: 22 }} aria-label="Invitations">
           <div className="ob-tools">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAPTURE_STEPS } from '../../utils/faceAngles';
 import { Job, Preview, Summary, applicant, fields, labels, poses, steps } from './shared';
 import './onboarding.css';
+import HelpButton from '../help/HelpButton';
 
 const prompts = [
   'Use the name shown on your identity document.',
@@ -23,7 +24,7 @@ function Screen({ title, children, org }) {
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [title]);
   return (
     <div className="ob ob-page">
-      <header className="ob-top"><div><span className="ob-brand">AccessHub</span>{org && <span className="ob-org">{org}</span>}</div></header>
+      <header className="ob-top"><div><span className="ob-brand">AccessHub</span>{org && <span className="ob-org">{org}</span>}<span style={{ marginLeft: 'auto' }}><HelpButton /></span></div></header>
       <main className="ob-main">
         <section className="ob-panel ob-sheet ob-narrow">
           <h1 tabIndex={-1} ref={heading}>{title}</h1>
@@ -417,7 +418,7 @@ export default function OnboardingForm() {
 
   return (
     <div className="ob ob-page">
-      <header className="ob-top"><div><span className="ob-brand">AccessHub</span><span className="ob-org">{org}</span></div></header>
+      <header className="ob-top"><div><span className="ob-brand">AccessHub</span><span className="ob-org">{org}</span><span style={{ marginLeft: 'auto' }}><HelpButton /></span></div></header>
       <main className="ob-main">
         <div className="ob-wizard">
           <nav className="ob-steps" aria-label="Progress">

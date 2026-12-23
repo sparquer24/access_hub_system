@@ -4,6 +4,8 @@ import { Edit, Trash2 } from 'lucide-react';
 import { departmentsService } from '../../../services/organizationsService';
 import Loader from '../../common/Loader';
 import { useToast } from '../../../contexts/ToastContext';
+import { useHelpFocus } from '../../help/HelpContext';
+import { HelpLink } from '../../help/HelpButton';
 import { Plus as LuPlus, Tag as LuTag } from 'lucide-react';
 import PaginationBar from '../../common/PaginationBar';
 import usePagination from '../../common/usePagination';
@@ -14,6 +16,7 @@ const OrganizationDepartments = ({ organizationId, organization }) => {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
+  useHelpFocus('departments.editor', showModal, { editing: Boolean(editing) });
   const [form] = Form.useForm();
   const { success, error: showError } = useToast();
 
@@ -112,7 +115,7 @@ const OrganizationDepartments = ({ organizationId, organization }) => {
         <div>
           <h2 className="text-2xl font-bold">Departments</h2>
         </div>
-        <button onClick={openCreate} className="px-4 py-2 bg-brand-600 text-white rounded-lg"><LuPlus className="ah-icon" aria-hidden="true" /> Create Department</button>
+        <button onClick={openCreate} data-help-target="departments.add" className="px-4 py-2 bg-brand-600 text-white rounded-lg"><LuPlus className="ah-icon" aria-hidden="true" /> Create Department</button>
       </div>
 
       {loading ? (
@@ -169,7 +172,7 @@ const OrganizationDepartments = ({ organizationId, organization }) => {
       )}
 
       <Modal
-        title={<div className="text-lg font-bold">{editing ? 'Edit Department' : 'Create Department'}</div>}
+        title={<div className="flex items-center gap-2 text-lg font-bold">{editing ? 'Edit Department' : 'Create Department'}<HelpLink /></div>}
         open={showModal}
         onCancel={() => { setShowModal(false); form.resetFields(); }}
         footer={null}
